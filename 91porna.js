@@ -40,7 +40,11 @@
 //        去取 m3u8——若不带头，CDN 很可能 403，这与之前 gofile
 //        跳转丢 Referer 的黑屏是同一类问题。若电视上黑屏，
 //        先看是不是这个原因，不要再改列表解析。
-//   封面签名 auth_key 约 3 小时过期，列表现取现用即可。
+//   封面：卡片 img data-src 是带签名的 pic.qnlycc.cn 地址（auth_key 约 3 小时
+//   过期），但实测去掉签名后裸地址可直接打开；JSON-LD 的封面是
+//   expose.eisees.com 同路径地址，实测是空响应（200、0 字节）。
+//   parseCards 里 normalizeCover() 把两者都归一化成
+//   pic.qnlycc.cn 的裸地址，永久有效，列表缓存多久都没事。
 //
 // 依赖：运行环境提供的 createCheerio()、$fetch、jsonify、argsify、$print。
 
@@ -74,6 +78,20 @@ function normalizeUrl(rawUrl, baseUrl) {
   if (u.startsWith('//')) return 'https:' + u
   if (u.startsWith('/')) return appConfig.site + u
   return appConfig.site + '/' + u
+}
+
+// 封面归一化（2026-11-29，电视上封面不显示的根因）：
+//   1) 卡片 img data-src 是 pic.qnlycc.cn/...jpeg?auth_key=...，签名约 3 小时过期，
+//      列表被 XPTV 缓存后封面就死了；实测去掉 auth_key 后裸地址一样能打开
+//      （200、完整图片），所以直接去签名，封面变永久地址；
+//   2) JSON-LD primaryImageOfPage 是 expose.eisees.com 上的同路径地址，
+//      实测返回 200 但 body 是空的（0 字节），是死的，换成 pic.qnlycc.cn 的裸地址。
+function normalizeCover(rawUrl) {
+  let u = String(rawUrl || '').trim()
+  if (!u) return ''
+  u = u.split('?')[0].split('#')[0]
+  u = u.replace(/^https?:\/\/expose\.eisees\.com/i, 'https://pic.qnlycc.cn')
+  return u
 }
 
 async function getConfig() {
@@ -122,7 +140,7 @@ function parseCards($, html) {
         const km = url.match(/video_key=(\d+)/)
         if (!km) continue
         const pic = it.primaryImageOfPage && it.primaryImageOfPage.url
-          ? String(it.primaryImageOfPage.url)
+          ? normalizeCover(it.primaryImageOfPage.url)
           : ''
         remember(km[1])
         byKey[km[1]].title = String(it.name || '').trim()
@@ -141,7 +159,7 @@ function parseCards($, html) {
     remember(key)
     const img = a.find('img').first()
     const pic = img && img.length
-      ? String(img.attr('data-src') || img.attr('src') || '').trim()
+      ? normalizeCover(img.attr('data-src') || img.attr('src') || '')
       : ''
     const text = a.text().replace(/\s+/g, ' ').trim()
     const dm = text.match(/(\d{1,3}:\d{2}(?::\d{2})?)/)
