@@ -2,11 +2,14 @@
 // 站点：https://cableav.video ，成人视频站，约 97,462 部视频，
 // 无需登录、无 VIP、无付费墙，浏览器里可正常播放。
 // 实测结构（2026-11-28，浏览器实测 + 本机 curl 验证）：
-//   列表：服务端静态 HTML，每页 12 条。最新 /latest.html，
-//         翻页 /latest-N.html（实测 Page 1 of 8122，末页
-//         /latest-8122.html）。分类页同格式：/<slug>.html，
-//         翻页推断为 /<slug>-N.html（与 latest 的格式一致，
-//         分类翻页未逐个实测）。
+//   列表：服务端静态 HTML，每页 12 条。2026-11-30 浏览器实测：
+//         站里 /<slug>.html（包括 /latest.html）都会重定向到
+//         /t/<中文名>，且重定向丢 ?page= 参数，所以旧写法
+//         /<slug>-N.html 和 ?page=N 翻页全失效、永远回第 1 页。
+//         现在直接用 /t/ 地址（见下面 TOPIC 表），翻页 ?page=N，
+//         实测第 2 页内容不同。最新 /t/latest 现在只有 9 页。
+//         注意：5 个分类并到同一个 /t/国内片商，日本无码=日韩无码、
+//         日本有码=日韩有码也是同一页，是站里合并了。
 //   分类（页面右侧“分类”侧边栏实测 20 项，href 均为 ASCII slug）：
 //         guochanav 国产视频、guochanxinpian 国产新片、
 //         tanhadashen 探花大神、wanoujiejie 玩偶姐姐、madou 麻豆、
@@ -36,8 +39,8 @@
 //   搜索：顶部搜索图标 href 为 /search?k=（实测）；
 //         之前记录的 /search.html?k= 与本次实测不一致，以本次为准。
 //   ⚠️ 未验证（需电视实测裁决）：
-//     1. 分类页翻页 /<slug>-N.html 是按 latest 的格式推断的，
-//        未逐个实测；
+//     1. 翻页改成 /t/ 地址 + ?page=N 后，浏览器上第 2 页内容
+//        已确认不同，但 XPTV 电视端翻页仍需实测；
 //     2. 列表解析用的是浏览器观测到的结构拼的模拟数据测的，
 //        不是真实 HTML（本机 curl 取不到站内 HTML，000），
 //        电视上卡片能不能抓出来见了才算数；
@@ -153,9 +156,45 @@ async function fetchCards(url) {
 }
 
 function listUrl(slug, page) {
-  // latest: /latest.html, /latest-2.html；分类: /<slug>.html, /<slug>-2.html
-  if (page > 1) return appConfig.site + '/' + slug + '-' + page + '.html'
-  return appConfig.site + '/' + slug + '.html'
+  // 第 1 页直接 /t/...，第 2 页起 /t/...?page=N
+  const topic = TOPIC[slug] || ('/' + slug + '.html')
+  if (page > 1) return appConfig.site + topic + '?page=' + page
+  return appConfig.site + topic
+}
+
+// 分类真实地址（2026-11-30 浏览器实测）：站里 /<slug>.html 都会
+// 重定向到 /t/<中文名>，且重定向会丢掉 ?page= 参数，所以
+// /<slug>-N.html 和 /<slug>.html?page=N 两种写法翻页都失效、
+// 永远回第 1 页。必须直接请求 /t/ 地址，翻页 ?page=N（实测
+// /t/国内片商?page=2 和 /t/国内片商/麻豆传媒?page=2 都是
+// 第 2 页、内容不同）。
+// 注意站里结构变了：5 个分类（国产视频/国产新片/皇家华人/
+// 性视界/兔子先生）都并到同一个 /t/国内片商，日本无码=日韩无码、
+// 日本有码=日韩有码也是同一页；这些分类点开内容会一样，是站里
+// 合并了，不是翻页 bug。最新 /t/latest 现在只有 9 页。
+// 表里是浏览器逐个打开 /<slug>.html 记下的最终地址（已编码）。
+const TOPIC = {
+  latest: '/t/latest', // 最新
+  guochanav: '/t/%E5%9B%BD%E5%86%85%E7%89%87%E5%95%86', // 国内片商
+  guochanxinpian: '/t/%E5%9B%BD%E5%86%85%E7%89%87%E5%95%86', // 国内片商
+  tanhadashen: '/t/%E6%8E%A2%E8%8A%B1', // 探花
+  wanoujiejie: '/t/OnlyFans/%E7%8E%A9%E5%81%B6%E5%A7%90%E5%A7%90', // OnlyFans/玩偶姐姐
+  madou: '/t/%E5%9B%BD%E5%86%85%E7%89%87%E5%95%86/%E9%BA%BB%E8%B1%86%E4%BC%A0%E5%AA%92', // 国内片商/麻豆传媒
+  ribenwuma: '/t/AV%E5%A4%A7%E5%85%A8/%E6%97%A5%E6%9C%AC%E6%97%A0%E7%A0%81', // AV大全/日本无码
+  ribenyouma: '/t/AV%E5%A4%A7%E5%85%A8/%E6%97%A5%E6%9C%AC%E6%9C%89%E7%A0%81', // AV大全/日本有码
+  mitaoyingxiang: '/t/%E5%9B%BD%E5%86%85%E7%89%87%E5%95%86/%E8%9C%9C%E6%A1%83%E5%BD%B1%E5%83%8F', // 国内片商/蜜桃影像
+  guodongchuanmei: '/t/%E5%9B%BD%E5%86%85%E7%89%87%E5%95%86/%E6%9E%9C%E5%86%BB%E4%BC%A0%E5%AA%92', // 国内片商/果冻传媒
+  xingkongwuxian: '/t/%E5%9B%BD%E5%86%85%E7%89%87%E5%95%86/%E6%98%9F%E7%A9%BA%E6%97%A0%E9%99%90%E4%BC%A0%E5%AA%92', // 国内片商/星空无限传媒
+  huangjiahuaren: '/t/%E5%9B%BD%E5%86%85%E7%89%87%E5%95%86', // 国内片商
+  tianmeichuanmei: '/t/%E5%9B%BD%E5%86%85%E7%89%87%E5%95%86/%E5%A4%A9%E7%BE%8E%E4%BC%A0%E5%AA%92', // 国内片商/天美传媒
+  xingshijie: '/t/%E5%9B%BD%E5%86%85%E7%89%87%E5%95%86', // 国内片商
+  aidouchuanmei: '/t/%E5%9B%BD%E5%86%85%E7%89%87%E5%95%86/%E7%88%B1%E8%B1%86%E4%BC%A0%E5%AA%92', // 国内片商/爱豆传媒
+  tuzishengxian: '/t/%E5%9B%BD%E5%86%85%E7%89%87%E5%95%86', // 国内片商
+  oumeigaoqing: '/t/OnlyFans', // OnlyFans
+  dongmanjuqing: '/t/AV%E5%A4%A7%E5%85%A8', // AV大全
+  rihanwuma: '/t/AV%E5%A4%A7%E5%85%A8/%E6%97%A5%E6%9C%AC%E6%97%A0%E7%A0%81', // AV大全/日本无码
+  rihanyouma: '/t/AV%E5%A4%A7%E5%85%A8/%E6%97%A5%E6%9C%AC%E6%9C%89%E7%A0%81', // AV大全/日本有码
+  xingbashipin: '/t/%E6%8E%A2%E8%8A%B1/%E6%9D%8F%E5%90%A7%E5%A4%A7%E7%A5%9E', // 探花/杏吧大神
 }
 
 async function getCards(ext) {

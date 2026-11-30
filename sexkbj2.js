@@ -158,19 +158,26 @@ async function getConfig() {
   return jsonify(appConfig)
 }
 
+// 列表翻页地址（2026-11-30 修）：WordPress 归档翻页用 /page/N/ 路径
+// （或 ?paged=N），?page=N 会被忽略、永远返回第 1 页——之前最热
+// 分类就是这么被卡在第 1 页的。带 ? 的 id（如 /?filter=most-viewed）
+// 要把 /page/N/ 插到查询串前面：/page/2/?filter=most-viewed。
+function listPageUrl(id, page) {
+  if (page <= 1) return appConfig.site + id
+  const q = id.indexOf('?')
+  if (q !== -1) {
+    const path = id.slice(0, q).replace(/\/?$/, '/')
+    return appConfig.site + path + 'page/' + page + '/?' + id.slice(q + 1)
+  }
+  return appConfig.site + id.replace(/\/?$/, '/') + 'page/' + page + '/'
+}
+
 async function getCards(ext) {
   ext = argsify(ext)
   let cards = []
   let { page = 1, id } = ext
 
-  let url = appConfig.site + id
-  if (page > 1) {
-    if (id.includes('?')) {
-      url = appConfig.site + id + '&page=' + page
-    } else {
-      url = appConfig.site + id + 'page/' + page + '/'
-    }
-  }
+  let url = listPageUrl(id, page)
 
   try {
     const { data } = await $fetch.get(url, {
