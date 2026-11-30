@@ -40,11 +40,23 @@
 //        去取 m3u8——若不带头，CDN 很可能 403，这与之前 gofile
 //        跳转丢 Referer 的黑屏是同一类问题。若电视上黑屏，
 //        先看是不是这个原因，不要再改列表解析。
-//   封面：卡片 img data-src 是带签名的 pic.qnlycc.cn 地址（auth_key 约 3 小时
-//   过期），但实测去掉签名后裸地址可直接打开；JSON-LD 的封面是
-//   expose.eisees.com 同路径地址，实测是空响应（200、0 字节）。
-//   parseCards 里 normalizeCover() 把两者都归一化成
-//   pic.qnlycc.cn 的裸地址，永久有效，列表缓存多久都没事。
+//   封面（2026-11-30 23:25 纠正：11-29“去签名即永久有效”是错的，
+//   当时只对了 200 和字节数，没验字节是不是图片）：
+//   卡片 img data-src 是带签名的 pic.qnlycc.cn 地址；JSON-LD 的封面是
+//   expose.eisees.com 同路径地址（200、0 字节，死的）。但两个地址
+//   直接打开都不是图片——站里封面是 AES 加密的，浏览器靠站内
+//   lazyload 插件现取现解密才显示（站内 JS 注释明写“加密封面，
+//   必须重跑 lazyload 解密”）。实测链条：显示地址是把
+//   pic.qnlycc.cn 换成 new2.qnlycc.cn、路径后加 .webp、去掉签名；
+//   该地址返回 AES-128-CBC 加密数据，密钥/IV 就写在站内公开 JS 里
+//   （key 'f5d965df75336270'，iv '97b60394abc2fbe1'，CBC/PKCS7），
+//   本地 Node 解密验证：解出来是真 WebP（RIFF/WEBP）。
+//   所以任何裸地址/签名地址直接给 XPTV 都永远不出图。
+//   本文件改走 data: 路线：getCards/search 取到列表后，逐张取加密图、
+//   在 JS 里 AES 解密，vod_pic 换成 data:image/webp;base64,...。
+//   ⚠️ 待电视实测：XPTV 的图片加载器是否认 data: 封面、沙箱里
+//   $fetch/fetch 能不能拿到未损坏的二进制，是这次实验要裁决的；
+//   任何一步失败就回落到原裸地址（封面空白，列表不受影响）。
 //
 // 依赖：运行环境提供的 createCheerio()、$fetch、jsonify、argsify、$print。
 
@@ -80,18 +92,235 @@ function normalizeUrl(rawUrl, baseUrl) {
   return appConfig.site + '/' + u
 }
 
-// 封面归一化（2026-11-29，电视上封面不显示的根因）：
-//   1) 卡片 img data-src 是 pic.qnlycc.cn/...jpeg?auth_key=...，签名约 3 小时过期，
-//      列表被 XPTV 缓存后封面就死了；实测去掉 auth_key 后裸地址一样能打开
-//      （200、完整图片），所以直接去签名，封面变永久地址；
-//   2) JSON-LD primaryImageOfPage 是 expose.eisees.com 上的同路径地址，
-//      实测返回 200 但 body 是空的（0 字节），是死的，换成 pic.qnlycc.cn 的裸地址。
+// 封面归一化：只做地址整理（去签名、expose.eisees.com 换成 pic.qnlycc.cn）。
+// 注意：归一化后的裸地址本身仍是 AES 加密数据，直接给 XPTV 出不了图，
+// 只是后面解密步骤的输入（webpCoverUrl 由它推导真正的加密图地址）。
+// 2026-11-29 曾以为裸地址就是永久有效的图片，是错的，见文件头注释。
 function normalizeCover(rawUrl) {
   let u = String(rawUrl || '').trim()
   if (!u) return ''
   u = u.split('?')[0].split('#')[0]
   u = u.replace(/^https?:\/\/expose\.eisees\.com/i, 'https://pic.qnlycc.cn')
   return u
+}
+
+// ---- 封面解密（data: 路线，2026-11-30 实验）----
+// 站内 lazyload 插件的 webp_url 规则：base https://new2.qnlycc.cn +
+// 原路径 + '.webp'，签名只留在原地址上。裸地址
+// https://pic.qnlycc.cn/upload_01/xiao/.../xxx.jpeg 对应加密图地址
+// https://new2.qnlycc.cn/upload_01/xiao/.../xxx.jpeg.webp。
+function webpCoverUrl(barePicUrl) {
+  const u = String(barePicUrl || '').trim()
+  if (!u) return ''
+  const m = u.match(/^https?:\/\/(?:pic|new|image)\.qnlycc\.cn(\/[^?#]*\.(?:jpe?g|png|bmp))$/i)
+  if (!m) return ''
+  return 'https://new2.qnlycc.cn' + m[1] + '.webp'
+}
+
+const B64_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
+function bytesToB64(bytes) {
+  let s = ''
+  for (let i = 0; i < bytes.length; i += 3) {
+    const b0 = bytes[i]
+    const b1 = i + 1 < bytes.length ? bytes[i + 1] : 0
+    const b2 = i + 2 < bytes.length ? bytes[i + 2] : 0
+    s += B64_ALPHABET[b0 >> 2]
+    s += B64_ALPHABET[((b0 & 3) << 4) | (b1 >> 4)]
+    s += i + 1 < bytes.length ? B64_ALPHABET[((b1 & 15) << 2) | (b2 >> 6)] : '='
+    s += i + 2 < bytes.length ? B64_ALPHABET[b2 & 63] : '='
+  }
+  return s
+}
+function strToBytes(str) {
+  const b = new Uint8Array(str.length)
+  for (let i = 0; i < str.length; i++) b[i] = str.charCodeAt(i) & 0xff
+  return b
+}
+
+// AES-128 解密（纯 JS，S 盒运行时生成，不依赖外部库）。
+// 与站内 CryptoJS.AES.decrypt(base64, key, {iv, mode CBC, padding Pkcs7})
+// 等价；key/iv 是站内公开 JS 里的常量。
+const AES_KEY = strToBytes('f5d965df75336270')
+const AES_IV = strToBytes('97b60394abc2fbe1')
+function gfMul(a, b) {
+  let p = 0
+  for (let i = 0; i < 8; i++) {
+    if (b & 1) p ^= a
+    const hi = a & 0x80
+    a = (a << 1) & 0xff
+    if (hi) a ^= 0x1b
+    b >>= 1
+  }
+  return p
+}
+function gfInv(a) {
+  if (!a) return 0
+  let r = 1
+  for (let i = 0; i < 254; i++) r = gfMul(r, a)
+  return r
+}
+function rotl8(x, n) { return ((x << n) | (x >> (8 - n))) & 0xff }
+const AES_SBOX = new Uint8Array(256)
+const AES_INV_SBOX = new Uint8Array(256)
+for (let x = 0; x < 256; x++) {
+  let s = gfInv(x)
+  s = s ^ rotl8(s, 1) ^ rotl8(s, 2) ^ rotl8(s, 3) ^ rotl8(s, 4) ^ 0x63
+  AES_SBOX[x] = s
+  AES_INV_SBOX[s] = x
+}
+function aesExpandKey(key) {
+  const w = []
+  for (let i = 0; i < 4; i++) w[i] = [key[4 * i], key[4 * i + 1], key[4 * i + 2], key[4 * i + 3]]
+  const rcon = [0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x1b, 0x36]
+  for (let i = 4; i < 44; i++) {
+    let t = w[i - 1].slice()
+    if (i % 4 === 0) {
+      t = [AES_SBOX[t[1]] ^ rcon[i / 4 - 1], AES_SBOX[t[2]], AES_SBOX[t[3]], AES_SBOX[t[0]]]
+    }
+    w[i] = [w[i - 4][0] ^ t[0], w[i - 4][1] ^ t[1], w[i - 4][2] ^ t[2], w[i - 4][3] ^ t[3]]
+  }
+  return w
+}
+function aesAddRoundKey(s, w, round) {
+  for (let c = 0; c < 4; c++) for (let r = 0; r < 4; r++) s[r + 4 * c] ^= w[round * 4 + c][r]
+}
+function aesInvShiftRows(s) {
+  const t = s.slice()
+  for (let r = 0; r < 4; r++) for (let c = 0; c < 4; c++) s[r + 4 * c] = t[r + 4 * ((c - r + 4) % 4)]
+}
+function aesInvSubBytes(s) {
+  for (let i = 0; i < 16; i++) s[i] = AES_INV_SBOX[s[i]]
+}
+function aesInvMixColumns(s) {
+  for (let c = 0; c < 4; c++) {
+    const a0 = s[4 * c], a1 = s[4 * c + 1], a2 = s[4 * c + 2], a3 = s[4 * c + 3]
+    s[4 * c] = gfMul(a0, 14) ^ gfMul(a1, 11) ^ gfMul(a2, 13) ^ gfMul(a3, 9)
+    s[4 * c + 1] = gfMul(a0, 9) ^ gfMul(a1, 14) ^ gfMul(a2, 11) ^ gfMul(a3, 13)
+    s[4 * c + 2] = gfMul(a0, 13) ^ gfMul(a1, 9) ^ gfMul(a2, 14) ^ gfMul(a3, 11)
+    s[4 * c + 3] = gfMul(a0, 11) ^ gfMul(a1, 13) ^ gfMul(a2, 9) ^ gfMul(a3, 14)
+  }
+}
+function aesDecryptBlock(block, w) {
+  const s = block.slice()
+  aesAddRoundKey(s, w, 10)
+  for (let round = 9; round >= 1; round--) {
+    aesInvShiftRows(s)
+    aesInvSubBytes(s)
+    aesAddRoundKey(s, w, round)
+    aesInvMixColumns(s)
+  }
+  aesInvShiftRows(s)
+  aesInvSubBytes(s)
+  aesAddRoundKey(s, w, 0)
+  return s
+}
+// AES-128-CBC 解密 + PKCS7 去填充；失败返回 null。
+function aesCbcDecrypt(data, key, iv) {
+  if (!data || data.length === 0 || data.length % 16 !== 0) return null
+  const w = aesExpandKey(key)
+  const out = new Uint8Array(data.length)
+  let prev = iv
+  for (let off = 0; off < data.length; off += 16) {
+    const block = []
+    for (let i = 0; i < 16; i++) block.push(data[off + i])
+    const dec = aesDecryptBlock(block, w)
+    for (let i = 0; i < 16; i++) out[off + i] = dec[i] ^ prev[i]
+    prev = data.subarray(off, off + 16)
+  }
+  const pad = out[data.length - 1]
+  if (pad < 1 || pad > 16) return null
+  for (let i = 0; i < pad; i++) if (out[data.length - 1 - i] !== pad) return null
+  return out.subarray(0, data.length - pad)
+}
+function sniffImage(b) {
+  if (!b || b.length < 12) return ''
+  if (b[0] === 0x52 && b[1] === 0x49 && b[2] === 0x46 && b[3] === 0x46 &&
+      b[8] === 0x57 && b[9] === 0x45 && b[10] === 0x42 && b[11] === 0x50) return 'webp'
+  if (b.length > 2 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return 'jpeg'
+  return ''
+}
+
+// 取加密图字节。优先用全局 fetch + arrayBuffer（字节精确）；
+// 其次 fetch 取文本按 Latin-1 还原字节；最后 $fetch.get 同样处理。
+// 沙箱里哪条通、哪条会损坏二进制，要电视实测裁决；全失败返回 null。
+async function fetchBytes(url) {
+  try {
+    if (typeof fetch === 'function') {
+      const r = await fetch(url, { headers: { 'Referer': appConfig.site + '/' } })
+      if (r && (r.status === 200 || r.ok)) {
+        if (typeof r.arrayBuffer === 'function') {
+          const ab = await r.arrayBuffer()
+          if (ab && ab.byteLength) return new Uint8Array(ab)
+        }
+        if (typeof r.text === 'function') {
+          const t = await r.text()
+          if (t) return strToBytes(t)
+        }
+      }
+    }
+  } catch (e) { /* 走下一条路 */ }
+  try {
+    const res = await $fetch.get(url, {
+      headers: { 'User-Agent': UA, 'Referer': appConfig.site + '/' },
+    })
+    const d = res && res.data
+    if (typeof d === 'string' && d.length) return strToBytes(d)
+  } catch (e) { /* 返回 null */ }
+  return null
+}
+
+// 单张封面解密：.webp 加密地址优先，失败再试裸地址（同样加密，解出 JPEG）。
+// 成功返回 data: URL，失败返回 null（调用方保留原地址）。
+async function decryptCover(barePicUrl) {
+  const candidates = []
+  const webpUrl = webpCoverUrl(barePicUrl)
+  if (webpUrl) candidates.push(webpUrl)
+  if (barePicUrl) candidates.push(barePicUrl)
+  for (const url of candidates) {
+    try {
+      const bytes = await fetchBytes(url)
+      if (!bytes) continue
+      const plain = aesCbcDecrypt(bytes, AES_KEY, AES_IV)
+      if (!plain) continue
+      const kind = sniffImage(plain)
+      if (!kind) continue
+      return 'data:image/' + kind + ';base64,' + bytesToB64(plain)
+    } catch (e) { /* 试下一个地址 */ }
+  }
+  return null
+}
+
+function delay(ms) {
+  return new Promise((resolve) => {
+    // 沙箱里可能没有 setTimeout（本机 vm 实测就没有）：这时永不 resolve，
+    // 超时机制失效、等待真实任务完成——绝不能立即 resolve，否则
+    // withTimeout 会立刻判超时，解密还没跑就被判失败。
+    if (typeof setTimeout === 'function') {
+      try { setTimeout(resolve, ms); return } catch (e) {}
+    }
+  })
+}
+async function withTimeout(promise, ms) {
+  return Promise.race([
+    promise,
+    delay(ms).then(() => { throw new Error('timeout') }),
+  ])
+}
+
+// 批量解密列表封面：单张失败不影响其他张；整体最多等 15 秒，
+// 超时没解完的保留原地址，列表照常返回。
+async function decorateCovers(cards) {
+  if (!cards || !cards.length) return
+  const jobs = cards.map(async (c) => {
+    if (!c.vod_pic) return
+    try {
+      const dataUrl = await withTimeout(decryptCover(c.vod_pic), 8000)
+      if (dataUrl) c.vod_pic = dataUrl
+    } catch (e) { /* 保留原地址 */ }
+  })
+  try {
+    await Promise.race([Promise.all(jobs), delay(15000)])
+  } catch (e) { /* 列表照常返回 */ }
 }
 
 async function getConfig() {
@@ -208,6 +437,8 @@ async function getCards(ext) {
   try {
     cards = await fetchCards(url)
     $print('抓到视频数量: ' + cards.length)
+    // 封面解密实验：解出 data: 封面，失败回落原地址，列表不受影响
+    await decorateCovers(cards)
   } catch (e) {
     $print('getCards 错误: ' + e)
   }
@@ -348,6 +579,7 @@ async function search(ext) {
   try {
     cards = await fetchCards(url)
     $print('搜索到视频数量: ' + cards.length)
+    await decorateCovers(cards)
   } catch (e) {
     $print('search 错误: ' + e)
   }
