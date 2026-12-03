@@ -6,8 +6,12 @@
 //   列表：<article class="... thumb-block ...">，内含详情链接、标题、封面（data-src）、
 //         时长 <span class="duration">
 //   分类：/category/korean-bj/ /category/korean-amateur/ /category/afreecatv/
-//         /category/premium/ ，翻页 /category/<slug>/page/<n>/，首页翻页 /page/<n>/
-//   搜索：/?s=<关键词>
+//         /category/premium/ ，翻页 /category/<slug>/page/<n>/；
+//         首页（最新 tab）是 WP 自定义模板，/page/<n>/ 翻页被忽略、
+//         第 2 页与第 1 页完全相同（2026-12-04 实测），最新 tab 已改走
+//         WP REST API /wp-json/wp/v2/posts（实测第 2 页 0 重叠）。
+//   搜索：/?s=<关键词>，翻页 /page/N/?s=<关键词>（站内分页链接的写法）；
+//         注意 XPTV 搜索下拉时是否会传 page 尚未验证，搜索翻页只是代码就绪。
 //   详情：播放器是 <IFRAME SRC="https://sexkbj.top/embed/<id>">（VidHide 托管，
 //         带签名的 master.m3u8 藏在一段 Dean Edwards 打包代码里，
 //         getPlayinfo 会现取 embed 页、解包、取出 hls2 的 master.m3u8 再交给播放器。
@@ -172,10 +176,75 @@ function listPageUrl(id, page) {
   return appConfig.site + id.replace(/\/?$/, '/') + 'page/' + page + '/'
 }
 
+// 最新 tab（id '/'）走 WP REST API（2026-12-04 修）：首页是 WP 自定义模板，
+// /page/N/ 翻页被忽略、第 2 页与第 1 页完全相同；REST 接口
+// /wp-json/wp/v2/posts?per_page=30&page=N&_embed=1 实测第 2 页 0 重叠。
+// 注意：REST 不给时长，vod_remarks 改用发布日期；封面取 _embedded 里
+// wp:featuredmedia 的 source_url。
+function decodeEntities(s) {
+  return String(s || '')
+    .replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"').replace(/&#0?39;/g, "'").replace(/&#038;/g, '&')
+    .replace(/&#(\d+);/g, function (_, n) {
+      try { return String.fromCharCode(parseInt(n, 10)) } catch (e) { return _ }
+    })
+}
+
+async function fetchRestLatest(page) {
+  const url = appConfig.site + '/wp-json/wp/v2/posts?per_page=30&page=' + page + '&_embed=1'
+  const { data } = await $fetch.get(url, {
+    headers: {
+      'User-Agent': UA,
+      'Referer': 'https://sexkbj.com/',
+      'Accept': 'application/json, */*',
+    },
+  })
+  let posts = data
+  if (typeof posts === 'string') {
+    try { posts = JSON.parse(posts) } catch (e) { return [] }
+  }
+  if (!Array.isArray(posts)) return []
+  const cards = []
+  const seen = {}
+  posts.forEach((p) => {
+    if (!p || !p.link) return
+    const href = String(p.link)
+    if (seen[href]) return
+    seen[href] = true
+    const title = decodeEntities((p.title && p.title.rendered) || '').replace(/<[^>]+>/g, '').trim()
+    if (!title) return
+    let cover = ''
+    try {
+      const media = p._embedded && p._embedded['wp:featuredmedia'] && p._embedded['wp:featuredmedia'][0]
+      if (media && media.source_url) cover = String(media.source_url)
+    } catch (e) {}
+    const date = String(p.date || '').slice(0, 10)
+    cards.push({
+      vod_id: href,
+      vod_name: title,
+      vod_pic: cover,
+      vod_remarks: date,
+      ext: { url: href },
+    })
+  })
+  return cards
+}
+
 async function getCards(ext) {
   ext = argsify(ext)
   let cards = []
   let { page = 1, id } = ext
+
+  // 最新 tab（id '/'）走 REST API，首页 HTML 翻页已失效，见 fetchRestLatest
+  if (String(id || '') === '/') {
+    try {
+      cards = await fetchRestLatest(page)
+      $print('抓到视频数量: ' + cards.length)
+    } catch (e) {
+      $print('getCards 错误: ' + e)
+    }
+    return jsonify({ list: cards })
+  }
 
   let url = listPageUrl(id, page)
 
@@ -197,6 +266,8 @@ async function getCards(ext) {
     const $ = cheerio.load(data)
     let items = $('article.loop-video, article.thumb-block, .videos-list article, .thumb-block')
 
+    // 站内每页有 6 条重复卡片（同一视频出现两次），seen 去重
+    const seen = {}
     items.each((_, el) => {
       const a = $(el).find('a').first()
       let href = a.attr('href') || ''
@@ -209,6 +280,8 @@ async function getCards(ext) {
 
       if (href && title) {
         if (!href.startsWith('http')) href = appConfig.site + href
+        if (seen[href]) return
+        seen[href] = true
         cards.push({
           vod_id: href,
           vod_name: title.trim(),
@@ -368,8 +441,15 @@ async function search(ext) {
   let cards = []
   const text = ext.text || ''
   if (!text) return jsonify({ list: cards })
+  const page = ext.page || 1
 
-  const url = appConfig.site + '/?s=' + encodeURIComponent(text)
+  // 搜索翻页（2026-12-04 修）：站内分页链接是 /page/N/?s=<词>，
+  // &paged=N 与它返回完全相同的内容，两者都可用，这里用站内链接的写法。
+  // 注意：XPTV 搜索下拉时是否会传 page 尚未验证，这项只是代码就绪。
+  // 另外站内搜索每页有重复卡片，seen 去重；页间仍有约 6 条重叠，
+  // 是站方置顶帖每页都出现造成的，JS 侧无法根治。
+  let url = appConfig.site + '/?s=' + encodeURIComponent(text)
+  if (page > 1) url = appConfig.site + '/page/' + page + '/?s=' + encodeURIComponent(text)
 
   try {
     const { data } = await $fetch.get(url, {
@@ -382,6 +462,7 @@ async function search(ext) {
     const $ = cheerio.load(data)
     let items = $('article.loop-video, article.thumb-block, .videos-list article, .thumb-block')
 
+    const seen = {}
     items.each((_, el) => {
       const a = $(el).find('a').first()
       let href = a.attr('href') || ''
@@ -391,6 +472,8 @@ async function search(ext) {
 
       if (href && title) {
         if (!href.startsWith('http')) href = appConfig.site + href
+        if (seen[href]) return
+        seen[href] = true
         cards.push({
           vod_id: href,
           vod_name: title.trim(),

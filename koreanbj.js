@@ -5,6 +5,8 @@
 //     返回 {videos:[{id,slug,title,thumbnailUrl,coverUrl,durationSeconds,views,
 //     creditCost,isPremium,actorName,...}], page}
 //     sort 只接受 newest / trending；offset 参数无效，用 page 翻页。
+//     2026-12-04：limit 由 24 改为 48（实测可用，limit=100 报 422），
+//     因为免费过滤后每页 24 条只剩 2 条免费，改 48 后免费 6 条/页。
 //   搜索 API：GET /api/search?q=<关键词> 返回 {results:[同上结构]}
 //   详情页：https://koreanbj.tv/videos/<slug>（服务端渲染），免费视频在页面里有
 //     <video src="https://store*.gofile.io/download/direct/<id>/<file>.mp4">；
@@ -94,7 +96,7 @@ async function getCards(ext) {
   let cards = []
   const sort = ext.sort || 'newest'
   const page = ext.page || 1
-  const url = appConfig.site + '/api/videos?sort=' + encodeURIComponent(sort) + '&limit=24&page=' + page
+  const url = appConfig.site + '/api/videos?sort=' + encodeURIComponent(sort) + '&limit=48&page=' + page
 
   try {
     const { data } = await $fetch.get(url, {

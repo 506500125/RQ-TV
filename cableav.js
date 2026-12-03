@@ -1,13 +1,10 @@
 // cableav.js — CableAV（cableav.video）的 XPTV JS 扩展源
 // 站点：https://cableav.video ，成人视频站，约 97,462 部视频，
 // 无需登录、无 VIP、无付费墙，浏览器里可正常播放。
-// 实测结构（2026-11-28，浏览器实测 + 本机 curl 验证）：
-//   列表：服务端静态 HTML，每页 12 条。2026-11-30 浏览器实测：
-//         站里 /<slug>.html（包括 /latest.html）都会重定向到
-//         /t/<中文名>，且重定向丢 ?page= 参数，所以旧写法
-//         /<slug>-N.html 和 ?page=N 翻页全失效、永远回第 1 页。
-//         现在直接用 /t/ 地址（见下面 TOPIC 表），翻页 ?page=N，
-//         实测第 2 页内容不同。最新 /t/latest 现在只有 9 页。
+// 实测结构（2026-12-04 本机 curl 真实 HTML 验证；站方已整体改版为
+//   WordPress Vidorev 主题，详情 /info-<id>.html → /v/<id>，旧地址 410）：
+//   列表：服务端静态 HTML，每页 12 条。直接用 /t/ 地址（见下面 TOPIC 表），
+//         翻页 ?page=N，实测第 2 页内容不同、0 重叠。
 //         注意：5 个分类并到同一个 /t/国内片商，日本无码=日韩无码、
 //         日本有码=日韩有码也是同一页，是站里合并了。
 //   分类（页面右侧“分类”侧边栏实测 20 项，href 均为 ASCII slug）：
@@ -23,29 +20,25 @@
 //         xingbashipin 杏吧。
 //         注意：顶部导航另有 /category/<中文名>.html 的同名分类，
 //         href 与侧边栏不同；这里用侧边栏的 ASCII slug，稳定。
-//   卡片：<article>，缩略图链接 <a href="/info-<id>.html"> 包裹
-//         <img src="/uploads/.../*.jpg" alt="标题">，标题链接与
-//         缩略图链接相同（href 一致，文本 = img alt）；标题下方
-//         只有一行元数据“日期 浏览量 点赞 点踩”，卡片上没有时长，
-//         所以 vod_remarks 取日期。图片属性名（src 与 data-src
-//         之别）浏览器无障碍视图无法证实，代码里 data-src、
-//         data-original、src、srcset 都试。
-//   详情：/info-<id>.html，页面里唯一一个 <iframe>（main > article 内），
-//         src 原文（2026-11-28 09:27–09:32 浏览器实测）：
-//         /index/data/dplayer.html?video=https://t27.cdn2020.com/video/m3u8/2026/11/27/356ea4fe/index.m3u8
-//         video 参数就是真 m3u8 直链。本机 curl 实测：该 m3u8
-//         200、真 #EXTM3U；首个分段 0000.ts 200、905KB、真 MPEG-TS；
-//         全程不带 Referer 也能拿到，无需鉴权头。
-//   搜索：顶部搜索图标 href 为 /search?k=（实测）；
-//         之前记录的 /search.html?k= 与本次实测不一致，以本次为准。
+//   卡片：<article>，缩略图链接 <a href="/v/<id>"> 包裹
+//         <img data-src="/uploads/.../*.jpg" alt="标题">（src 是
+//         占位图、真图在 data-src，pickCover 已优先取 data-src），
+//         标题链接与缩略图链接相同（href 一致，文本 = img alt）；
+//         标题下方只有一行元数据“日期 浏览量 点赞 点踩”，卡片上
+//         没有时长，所以 vod_remarks 取日期。
+//   详情：/v/<id>，页面里唯一一个 <iframe>，src 原文
+//         （2026-12-04 本机 curl 实测）：
+//         /player?video=%2Fplay%2Fmrds%2F204605.m3u8&poster=...
+//         video 参数是相对 m3u8 地址，拼上域名才是真流地址。
+//         本机 curl 实测：该 m3u8 200、真 #EXTM3U；分段是 AES-128
+//         加密，密钥在 tp6.jlbwio.cn，播放器能否取到密钥只能电视实测。
+//   搜索：/search?q=<关键词>（2026-12-04 实测；旧 ?k= 会 301 到 ?q=），
+//         翻页 ?page=N，实测第 2 页 12 条全新、0 重叠。
 //   ⚠️ 未验证（需电视实测裁决）：
-//     1. 翻页改成 /t/ 地址 + ?page=N 后，浏览器上第 2 页内容
-//        已确认不同，但 XPTV 电视端翻页仍需实测；
-//     2. 列表解析用的是浏览器观测到的结构拼的模拟数据测的，
-//        不是真实 HTML（本机 curl 取不到站内 HTML，000），
-//        电视上卡片能不能抓出来见了才算数；
-//     3. XPTV 里 $fetch 能否取到 cableav.video 的 HTML（本站
-//        对本机 curl 是 000/Cloudflare 挡），电视网络下待验证。
+//     1. 列表解析、翻页、搜索、播放链路已在本机真实 HTML 上验证，
+//        但 XPTV 电视端仍需实测（电视网络、播放器取密钥环节）；
+//     2. 21 个分类的 /t/ 地址在改版后逐个核对过（见下面 TOPIC 表），
+//        2026-12-04 抽查 5 个分类翻页均 0 重叠，其余在验证脚本里全量核对。
 //
 // 依赖：运行环境提供的 createCheerio()、$fetch、jsonify、argsify、$print。
 
@@ -108,24 +101,27 @@ async function getConfig() {
   return jsonify(appConfig)
 }
 
-// 列表页解析：卡片为 <article>，内含指向 /info-<id>.html 的链接
+// 列表页解析：卡片为 <article>，内含指向 /v/<id> 的链接
 // （缩略图链接与标题链接 href 相同），img alt 即标题，
 // 标题下方元数据行里取日期（卡片无时长）。
+// 2026-12-04 站方改版为 WordPress Vidorev 主题：详情地址由
+// /info-<id>.html 改为 /v/<id>（旧地址实测 410 Gone），封面
+// img 的 src 是占位图、真图在 data-src（pickCover 已优先取 data-src）。
 function parseCards($, html) {
   const cards = []
   const seen = {}
-  $('article a[href^="/info-"]').each((_, el) => {
+  $('article a[href^="/v/"]').each((_, el) => {
     const a = $(el)
     const href = String(a.attr('href') || '').trim()
-    const m = href.match(/^\/info-(\d+)\.html/)
+    const m = href.match(/^\/v\/(\d+)/)
     if (!m) return
-    const detailUrl = appConfig.site + '/info-' + m[1] + '.html'
+    const detailUrl = appConfig.site + '/v/' + m[1]
     if (seen[detailUrl]) return
     const article = a.closest('article')
     const img = article.find('img').first()
     const pic = pickCover(img)
     let title = String(img.attr('alt') || '').trim()
-    if (!title) title = article.find('a[href="/info-' + m[1] + '.html"]').last().text().replace(/\s+/g, ' ').trim()
+    if (!title) title = article.find('a[href="/v/' + m[1] + '"]').last().text().replace(/\s+/g, ' ').trim()
     if (!title) return
     const meta = article.text().replace(/\s+/g, ' ').trim()
     const dm = meta.match(/(\d{4}-\d{2}-\d{2})/)
@@ -236,8 +232,21 @@ async function getTracks(ext) {
 }
 
 // 从详情页 HTML 里提 m3u8：唯一 iframe 的 src 是
-// /index/data/dplayer.html?video=<m3u8 直链>，video 参数即真流地址；
-// 兜底：HTML 里直接出现的 .m3u8 地址。
+// /player?video=<相对 m3u8 地址>（2026-12-04 改版后实测，
+// 如 /player?video=%2Fplay%2Fmrds%2F204605.m3u8&poster=...），
+// video 参数解码后是相对地址，要拼成绝对地址再交给播放器；
+// 兜底：HTML 里直接出现的 .m3u8 地址（绝对或 /play/ 相对）。
+// 注意：m3u8 分段是 AES-128 加密，密钥在 tp6.jlbwio.cn，
+// 播放器能不能取到密钥只能电视实测，代码里不假设。
+function absolutizeStream(u) {
+  if (!u) return ''
+  u = String(u).trim()
+  if (/^https?:\/\//i.test(u)) return u
+  if (u.startsWith('//')) return 'https:' + u
+  if (u.startsWith('/')) return appConfig.site + u
+  return appConfig.site + '/' + u
+}
+
 function extractStreamUrl(html) {
   if (!html) return ''
   const iframeM = String(html).match(/<iframe[^>]*\ssrc=["']([^"']+)["']/i)
@@ -245,16 +254,19 @@ function extractStreamUrl(html) {
     const src = iframeM[1]
     const vm = src.match(/[?&]video=([^&"']+)/i)
     if (vm) {
+      let decoded = vm[1]
       try {
-        const decoded = decodeURIComponent(vm[1])
-        if (/\.m3u8(\?|#|$)/i.test(decoded)) return decoded
+        decoded = decodeURIComponent(vm[1])
       } catch (e) {
-        if (/\.m3u8(\?|#|$)/i.test(vm[1])) return vm[1]
+        decoded = vm[1]
       }
+      if (/\.m3u8(\?|#|$)/i.test(decoded)) return absolutizeStream(decoded)
     }
   }
   const direct = String(html).match(/https?:\/\/[^\s"'<>]+\.m3u8(?:\?[^\s"'<>]*)?/i)
   if (direct) return direct[0]
+  const rel = String(html).match(/["'](\/play\/[^"'\s<>]+\.m3u8(?:\?[^"'\s<>]*)?)["']/i)
+  if (rel) return absolutizeStream(rel[1])
   return ''
 }
 
@@ -299,8 +311,12 @@ async function search(ext) {
   let cards = []
   const text = ext.text || ''
   if (!text) return jsonify({ list: cards })
+  const page = ext.page || 1
 
-  const url = appConfig.site + '/search?k=' + encodeURIComponent(text)
+  // 2026-12-04 改版后搜索参数是 ?q=（旧 ?k= 会 301 到 ?q=，能用但应改）；
+  // 搜索翻页 ?page=N，实测第 2 页 12 条全新、0 重叠。
+  let url = appConfig.site + '/search?q=' + encodeURIComponent(text)
+  if (page > 1) url += '&page=' + page
 
   try {
     cards = await fetchCards(url)

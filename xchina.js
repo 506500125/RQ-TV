@@ -275,8 +275,13 @@ async function search(ext) {
   let cards = []
   const text = ext.text || ''
   if (!text) return jsonify({ list: cards })
+  const page = ext.page || 1
 
-  const url = appConfig.site + '/search?q=' + encodeURIComponent(text)
+  // 搜索翻页（2026-12-04 修）：/search?q=<词>&page=N（按站内常见写法推断；
+  // 本站 Cloudflare 挡本机抓取，未能实测，电视上验证）。
+  // 注意：XPTV 搜索下拉时是否会传 page 尚未验证，这项只是代码就绪。
+  let url = appConfig.site + '/search?q=' + encodeURIComponent(text)
+  if (page > 1) url += '&page=' + page
 
   try {
     const { data } = await $fetch.get(url, {

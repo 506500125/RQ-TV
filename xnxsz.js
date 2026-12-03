@@ -1,11 +1,14 @@
 // xnxsz.js — 妙灵图集（xnxsz.com）的 XPTV JS 扩展源
 // 站点：https://xnxsz.com ，WordPress + B2 主题的足控视频站
 // 实测结构（2026-11-27）：
-//   列表：首页 /（52 条/页），翻页 /page/N（不带尾斜杠，/page/2 实测 200）。
+//   列表：首页 /（52 条/页），但 B2 主题首页不分页，/page/N 与第 1 页
+//         完全相同（2026-12-04 实测），最新 tab 已改走 WP REST API
+//         /wp-json/wp/v2/posts（实测第 2 页 0 重叠）。
 //         分类页：/zaixianbofang（在线播放）、/jxzy（精选资源）、
 //         /quan（密·圈）、/hj（合集专区），翻页 /<分类>/page/N
-//         （/zaixianbofang/page/2 实测 200）。
-//   搜索：/?s=<关键词>（/?s=足 实测 200，20 条）。
+//         （/zaixianbofang/page/2 实测 200，第 2 页 0 重叠）。
+//   搜索：/?s=<关键词>（/?s=足 实测 200，20 条），翻页 /page/N/?s=<关键词>
+//         （实测第 2 页 20 条全新、0 重叠；XPTV 是否传 page 尚未验证）。
 //   卡片：li.post-list-item，标题在 .post-info h2 a，封面在
 //         a.thumb-link picture img.post-thumb 的 data-src（img 的 src
 //         是默认占位图 default-img.jpg，必须用 data-src；source 的
@@ -137,8 +140,19 @@ async function getCards(ext) {
   ext = argsify(ext)
   let cards = []
   let { page = 1, id } = ext
-  // id 是 '/' 或 '/zaixianbofang' 这类；翻页是 /page/N 或 /<分类>/page/N，
-  // 均不带尾斜杠。'/' 去掉尾斜杠后为空串，拼出来就是 /page/N。
+
+  // 最新 tab（id '/'）走 REST API，B2 首页 HTML 翻页已失效，见 fetchRestLatest
+  if (String(id || '') === '/') {
+    try {
+      cards = await fetchRestLatest(page)
+      $print('抓到视频数量: ' + cards.length)
+    } catch (e) {
+      $print('getCards 错误: ' + e)
+    }
+    return jsonify({ list: cards })
+  }
+
+  // id 是 '/zaixianbofang' 这类；翻页是 /<分类>/page/N，均不带尾斜杠。
   let base = String(id || '/').replace(/\/$/, '')
   let url = appConfig.site + base
   if (page > 1) url = url + '/page/' + page
@@ -163,6 +177,61 @@ async function getCards(ext) {
   return jsonify({
     list: cards,
   })
+}
+
+// 最新 tab（id '/'）走 WP REST API（2026-12-04 修）：B2 主题首页不分页，
+// /page/N 与第 1 页完全相同；REST 接口 /wp-json/wp/v2/posts?per_page=30&page=N
+// 实测第 2 页 0 重叠。帖子正文第一张图就是 vod.gif 封面（与列表封面同一地址），
+// 直接拿来当封面、推导流地址；正文里没有 vod.gif 的是下载/图集帖，跳过
+// （与原来按「下载」徽标过滤的效果一致，实测最新 100 篇全是带 vod.gif 的视频帖）。
+function decodeEntities(s) {
+  return String(s || '')
+    .replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"').replace(/&#0?39;/g, "'").replace(/&#038;/g, '&')
+    .replace(/&#(\d+);/g, function (_, n) {
+      try { return String.fromCharCode(parseInt(n, 10)) } catch (e) { return _ }
+    })
+}
+
+async function fetchRestLatest(page) {
+  const url = appConfig.site + '/wp-json/wp/v2/posts?per_page=30&page=' + page + '&_fields=id,date,link,title,content'
+  const { data } = await $fetch.get(url, {
+    headers: {
+      'User-Agent': UA,
+      'Referer': appConfig.site + '/',
+      'Accept': 'application/json, */*',
+    },
+  })
+  let posts = data
+  if (typeof posts === 'string') {
+    try { posts = JSON.parse(posts) } catch (e) { return [] }
+  }
+  if (!Array.isArray(posts)) return []
+  const cards = []
+  const seen = {}
+  posts.forEach((p) => {
+    if (!p || !p.link) return
+    const href = String(p.link)
+    if (seen[href]) return
+    seen[href] = true
+    const title = decodeEntities((p.title && p.title.rendered) || '').replace(/<[^>]+>/g, '').trim()
+    if (!title) return
+    const content = (p.content && p.content.rendered) || ''
+    const gif = extractVodGif(content)
+    if (!gif) return
+    const date = String(p.date || '').slice(0, 10)
+    cards.push({
+      vod_id: href,
+      vod_name: title,
+      vod_pic: gif,
+      vod_remarks: date,
+      ext: {
+        url: href,
+        pic: gif,
+      },
+    })
+  })
+  return cards
 }
 
 async function getTracks(ext) {
@@ -234,8 +303,12 @@ async function search(ext) {
   let cards = []
   const text = ext.text || ''
   if (!text) return jsonify({ list: cards })
+  const page = ext.page || 1
 
-  const url = appConfig.site + '/?s=' + encodeURIComponent(text)
+  // 搜索翻页（2026-12-04 修）：/page/N/?s=<词>，实测第 2 页 20 条全新、0 重叠。
+  // 注意：XPTV 搜索下拉时是否会传 page 尚未验证，这项只是代码就绪。
+  let url = appConfig.site + '/?s=' + encodeURIComponent(text)
+  if (page > 1) url = appConfig.site + '/page/' + page + '/?s=' + encodeURIComponent(text)
 
   try {
     const { data } = await $fetch.get(url, {

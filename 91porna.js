@@ -573,8 +573,12 @@ async function search(ext) {
   let cards = []
   const text = ext.text || ''
   if (!text) return jsonify({ list: cards })
+  const page = ext.page || 1
 
-  const url = appConfig.site + '/comic/index/search?keyword=' + encodeURIComponent(text)
+  // 搜索翻页（2026-12-04 修）：&page=N，实测第 2 页 24 条全新、0 重叠。
+  // 注意：XPTV 搜索下拉时是否会传 page 尚未验证，这项只是代码就绪。
+  // 只改搜索、不碰封面（封面 data: 路线暂时不动）。
+  const url = appConfig.site + '/comic/index/search?keyword=' + encodeURIComponent(text) + (page > 1 ? '&page=' + page : '')
 
   try {
     cards = await fetchCards(url)
