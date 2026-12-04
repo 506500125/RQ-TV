@@ -3,7 +3,12 @@
 // 实测结构（2026-11-27）：
 //   列表：/latest?page=N（共约 10659 条），卡片 .video-grid a[href^="/video/"]，
 //         img alt=标题、src=封面（相对路径）、时长徽标、演员、日期。
-//         分类：/tag/pandatv（PandaTV）。
+//         分类：/tag/pandatv（PandaTV）；站方 sitemap 列出的平台 tag
+//         共 5 个（2026-12-04 核实）：pandatv、flextv、popkontv、
+//         sooplive、twitch，全部已做成 tab（flextv 仅 13 条、popkontv
+//         仅 8 条，第 2 页为空即到底）。站方无热门排行：/popular、
+//         /trending、/most-viewed、/hot、/top 均为 404，/latest?sort=*
+//         参数被忽略、顺序与最新完全相同，所以加不了最热。
 //   搜索：/search?q=<关键词>，同一套卡片。
 //   详情：/video/<slug>，播放器是
 //         <iframe src="/api/video-player?url=<编码的 playerrecord 地址>">，
@@ -30,6 +35,30 @@ const appConfig = {
       name: 'PandaTV',
       ext: {
         id: '/tag/pandatv',
+      },
+    },
+    {
+      name: 'FlexTV',
+      ext: {
+        id: '/tag/flextv',
+      },
+    },
+    {
+      name: 'PopkonTV',
+      ext: {
+        id: '/tag/popkontv',
+      },
+    },
+    {
+      name: 'SoopLive',
+      ext: {
+        id: '/tag/sooplive',
+      },
+    },
+    {
+      name: 'Twitch',
+      ext: {
+        id: '/tag/twitch',
       },
     },
   ],
@@ -237,14 +266,15 @@ async function search(ext) {
   // 服务端聚合搜索（2026-12-04）：电视实测确认 XPTV 在搜索结果往下翻时
   // 不给 search() 传 page，搜索只显示第 1 页。所以第 1 页调用内连续拉
   // 后面几页，把条目堆在一起一次返回；page>1 直接返回空（第 1 页
-  // 已把聚合结果全给了，避免重复）。达到 24 条或最多拉 3 页就停。
+  // 已把聚合结果全给了，避免重复）。一直拉到没有新条目为止，最多拉
+  // 35 页防死循环（2026-12-04 实测约 0.6 秒/页，25 秒预算；热词 BJ 拉
+  // 60 页仍未到底，真实总数 ≥1440 条）。2026-12-04 用户要求拉满：免费的有多少给多少。
   // 本源无付费过滤：搜索卡片全部可播，直接全收。
   if (page > 1) return jsonify({ list: cards })
   const seen = {}
-  const MAX_PAGES = 3
-  const TARGET = 24
+  const MAX_PAGES = 35
 
-  for (let p = 1; p <= MAX_PAGES && cards.length < TARGET; p++) {
+  for (let p = 1; p <= MAX_PAGES; p++) {
     // 搜索翻页：&page=N，实测第 2 页 24 条全新、0 重叠。
     let url = appConfig.site + '/search?q=' + encodeURIComponent(text)
     if (p > 1) url += '&page=' + p

@@ -4,6 +4,12 @@
 //   列表：/videos?page=N，卡片 <a href="/videos/<slug>">，内含 img（封面）、
 //         <h2> 标题、时长 <span class="absolute right-2 bottom-2">、观看数。
 //         分类：/videos?duration=long|medium|short（按时长），默认最新。
+//         内容标签：/videos?tag=<slug>（站方 /tags 页，4022 个标签，
+//         按占比排前列：Cosplay、Cleavage、Large Breasts、Skirt、
+//         Underwear 等；2026-12-04 实测过滤有效，第 1/2 页均为新条目）。
+//         注意 /api/videos 不认 tag/type/actor 参数（实测返回与未过滤
+//         完全相同），标签筛选只能走 HTML 列表页，KoreanBJ/SexKBJ 的
+//         API 列表接不上标签分类。
 //   搜索：/search?q=<关键词>，同一套卡片。
 //   详情：/videos/<slug>，免费视频页面里有
 //     videoUrl:"https://store*.gofile.io/download/direct/<id>/<file>.mp4"
@@ -61,6 +67,36 @@ const appConfig = {
       name: '短视频',
       ext: {
         id: '/videos?duration=short',
+      },
+    },
+    {
+      name: 'Cosplay',
+      ext: {
+        id: '/videos?tag=cosplay',
+      },
+    },
+    {
+      name: '低胸',
+      ext: {
+        id: '/videos?tag=cleavage',
+      },
+    },
+    {
+      name: '巨乳',
+      ext: {
+        id: '/videos?tag=large-breasts',
+      },
+    },
+    {
+      name: '短裙',
+      ext: {
+        id: '/videos?tag=skirt',
+      },
+    },
+    {
+      name: '内衣',
+      ext: {
+        id: '/videos?tag=underwear',
       },
     },
   ],
@@ -398,29 +434,44 @@ async function search(ext) {
   // 第 1 页 24 条、creditCost 全 0（全免费）；第 2 页另外 24 条、0 重叠，
   // 是真翻页（不是 307 跳回）——第 1/2 页都已实测，仅用于确认参数有效。
   // 但电视是往下滑动自动加载、没有翻页功能，实测也不会给 search() 传
-  // page，所以 search() 只取第 1 页一次给全 24 条免费；page>1 直接返回
-  // 空列表。参数顺序用站方规范形式 type 在前——?q=<词>&type=free 会
-  // 301 跳到 ?type=free&q=<词>，直接写规范形式少一次跳转。
-  // parseCards 里的付费过滤保留作兜底（双保险）。
+  // page，搜一次只给 24 条电视上就只显示 24 条。所以一次调用内连续拉
+  // 后面几页 type=free 的结果堆在一起返回：一直拉到没有新条目为止，
+  // 最多拉 20 页防死循环（gusdk 免费 294 条约 13 页）；page>1 直接返回
+  // 空列表。参数顺序用站方规范形式 type 在前——
+  // ?q=<词>&type=free 会 301 跳到 ?type=free&q=<词>，直接写规范形式
+  // 少一次跳转。parseCards 里的付费过滤保留作兜底（双保险）。
   const page = ext.page || 1
   if (page > 1) return jsonify({ list: cards })
-  const url = appConfig.site + '/search?type=free&q=' + encodeURIComponent(text)
+  const seen = {}
+  const MAX_PAGES = 20
 
-  try {
-    const { data } = await $fetch.get(url, {
-      headers: {
-        'User-Agent': UA,
-        'Referer': appConfig.site + '/',
-        'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-      },
-    })
-    const html = typeof data === 'string' ? data : JSON.stringify(data || '')
-    const $ = cheerio.load(html)
-    cards = parseCards($, buildCostMap(html), buildCoverMap(html))
-  } catch (e) {
-    $print('search 错误: ' + e)
+  for (let p = 1; p <= MAX_PAGES; p++) {
+    let url = appConfig.site + '/search?type=free&q=' + encodeURIComponent(text)
+    if (p > 1) url += '&page=' + p
+    try {
+      const { data } = await $fetch.get(url, {
+        headers: {
+          'User-Agent': UA,
+          'Referer': appConfig.site + '/',
+          'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+        },
+      })
+      const html = typeof data === 'string' ? data : JSON.stringify(data || '')
+      const $ = cheerio.load(html)
+      const got = parseCards($, buildCostMap(html), buildCoverMap(html))
+      let added = 0
+      got.forEach((c) => {
+        if (!seen[c.vod_id]) { seen[c.vod_id] = true; cards.push(c); added++ }
+      })
+      $print('搜索第 ' + p + ' 页: ' + got.length + ' 条，新增 ' + added + ' 条')
+      if (added === 0) break
+    } catch (e) {
+      $print('search 第 ' + p + ' 页错误: ' + e)
+      break
+    }
   }
 
+  $print('搜索到视频数量: ' + cards.length)
   return jsonify({
     list: cards,
   })

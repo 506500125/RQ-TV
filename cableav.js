@@ -51,6 +51,7 @@ const appConfig = {
   site: 'https://cableav.video',
   tabs: [
     { name: '最新', ext: { id: 'latest' } },
+    { name: '最热', ext: { id: 'hottest' } },
     { name: '国产视频', ext: { id: 'guochanav' } },
     { name: '国产新片', ext: { id: 'guochanxinpian' } },
     { name: '探花大神', ext: { id: 'tanhadashen' } },
@@ -154,7 +155,7 @@ async function fetchCards(url) {
 function listUrl(slug, page) {
   // 第 1 页直接 /t/...，第 2 页起 /t/...?page=N
   const topic = TOPIC[slug] || ('/' + slug + '.html')
-  if (page > 1) return appConfig.site + topic + '?page=' + page
+  if (page > 1) return appConfig.site + topic + (topic.indexOf('?') !== -1 ? '&page=' : '?page=') + page
   return appConfig.site + topic
 }
 
@@ -171,6 +172,7 @@ function listUrl(slug, page) {
 // 表里是浏览器逐个打开 /<slug>.html 记下的最终地址（已编码）。
 const TOPIC = {
   latest: '/t/latest', // 最新
+  hottest: '/t/latest?or=viewed', // 最热（最多观看，2026-12-04 实测：?or=viewed 与最新 0 重叠，第 2 页另 12 条；?or=likes 是最多喜欢，未采用）
   guochanav: '/t/%E5%9B%BD%E5%86%85%E7%89%87%E5%95%86', // 国内片商
   guochanxinpian: '/t/%E5%9B%BD%E5%86%85%E7%89%87%E5%95%86', // 国内片商
   tanhadashen: '/t/%E6%8E%A2%E8%8A%B1', // 探花
@@ -316,16 +318,18 @@ async function search(ext) {
   // 服务端聚合搜索（2026-12-04）：电视实测确认 XPTV 在搜索结果往下翻时
   // 不给 search() 传 page，搜索只显示第 1 页。所以第 1 页调用内连续拉
   // 后面几页，把条目堆在一起一次返回；page>1 直接返回空（第 1 页
-  // 已把聚合结果全给了，避免重复）。达到 24 条或最多拉 3 页就停。
+  // 已把聚合结果全给了，避免重复）。一直拉到没有新条目为止，最多拉
+  // 23 页防死循环（2026-12-04 实测约 1.05 秒/页，25 秒预算；搜 麻豆
+  // 真实总数 595 条，自然结束在第 51 页，预算内只能拉到约 276 条）。
+  // 2026-12-04 用户要求拉满：免费的有多少给多少。
   // 本源无付费内容：搜索卡片全部可播，直接全收。
   if (page > 1) return jsonify({ list: cards })
   const seen = {}
-  const MAX_PAGES = 3
-  const TARGET = 24
+  const MAX_PAGES = 23
 
   // 2026-12-04 改版后搜索参数是 ?q=（旧 ?k= 会 301 到 ?q=，能用但应改）；
   // 搜索翻页 ?page=N，实测第 2 页 12 条全新、0 重叠。
-  for (let p = 1; p <= MAX_PAGES && cards.length < TARGET; p++) {
+  for (let p = 1; p <= MAX_PAGES; p++) {
     let url = appConfig.site + '/search?q=' + encodeURIComponent(text)
     if (p > 1) url += '&page=' + p
     try {

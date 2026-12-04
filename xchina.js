@@ -280,7 +280,8 @@ async function search(ext) {
   // 搜索聚合（2026-12-04）：电视实测确认 XPTV 在搜索结果往下翻时不给
   // search() 传 page，搜索只显示第 1 页，所以一次调用内连续拉后面
   // 几页、把结果堆在一起返回，不再依赖 XPTV 翻页。循环第 1 页起最多
-  // 3 页，seen 按视频地址跨页去重，凑够 24 条就停；ext.page 大于 1
+  // 10 页，seen 按视频地址跨页去重，不设条数上限、拉到没有新条目
+  // 为止；ext.page 大于 1
   // 时直接返回空列表（聚合已包含后面页，翻页再调会重复）。
   // 本站无付费墙（全部免费播放，VIP 只影响下载和去广告），没有免费
   // 筛选参数可走，只能聚合。搜索翻页 &page=N 是按常见写法推断的，
@@ -288,7 +289,7 @@ async function search(ext) {
   // 以下仅 mock 验证、未实测，电视上验证。
   if (page > 1) return jsonify({ list: cards })
   const seenAll = {}
-  for (let p = 1; p <= 3 && cards.length < 24; p++) {
+  for (let p = 1; p <= 10; p++) {
     let url = appConfig.site + '/search?q=' + encodeURIComponent(text)
     if (p > 1) url += '&page=' + p
     try {
@@ -308,7 +309,6 @@ async function search(ext) {
         seenAll[c.vod_id] = true
         cards.push(c)
         added++
-        if (cards.length >= 24) break
       }
       // 这页一个新条目都没有，说明后面也没了，不用再拉
       if (added === 0) break

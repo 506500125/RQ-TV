@@ -12,9 +12,10 @@
 //     videoUrl:"https://store*.gofile.io/download/direct/<id>/<file>.mp4"
 //     和 <video src="同地址">；收费视频 videoUrl:null 且无 <video> 标签，
 //     只有预览片段。
-//   免费判断：creditCost==0 且 !isPremium。注意 creditCost==0 但
-//   isPremium==true 的视频是 premiumLocked，同样播不了（实测 videoUrl
-//   为 null、无 <video> 标签）。需要积分/会员的视频一律不显示。
+//   平台分类：与 koreanbj.tv 同一套后端，同样无平台字段/参数
+//     （2026-12-04 核实，见 koreanbj.js 头注），Soop/Panda TV 等
+//     平台分类做不了；sort=views 排行前列免费过滤后第 1 页 0 条，
+//     「最多观看」tab 会是空页，故不加。
 //   gofile 直链注意：store*.gofile.io 的 mp4 地址会 302 跳到
 //   file-*.gofile.io，且跳转后的地址仍校验 Referer 必须是详情页地址；
 //   播放器跟随跳转时可能丢 Referer 导致 403 黑屏，所以 getPlayinfo 里

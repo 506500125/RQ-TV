@@ -22,10 +22,16 @@
 //     <video src="https://store*.gofile.io/download/direct/<id>/<file>.mp4">；
 //     videoUrl 字段有时是 null，别只认它。收费视频 videoUrl:null 且无
 //     <video> 标签，只有预览片段。
-//   免费判断：creditCost==0 且 !isPremium。注意 creditCost==0 但
-//   isPremium==true 的视频是 premiumLocked，同样播不了（实测 videoUrl
-//   为 null、无 <video> 标签）。需要积分/会员的视频一律不显示（2026-11-27
-//   用户要求：反正播不了，别在 XPTV 里出现）。
+//   平台分类：站方无平台字段/参数（2026-12-04 核实）。API 视频对象
+//     只有 actorName/actorSlug，没有平台字段；/api/videos 不认
+//     tag/actor/type 参数（实测返回与未过滤完全相同）；/videos 页
+//     无平台筛选，只有 type/duration/sort/tag（内容标签）；全站
+//     HTML 里 "platform/soop/panda/fantrie/twitch" 零命中（仅 1 处
+//     afreeca 字样）。所以平台分类（Soop/Panda TV 等）做不了，
+//     不是没加、是站方没这个维度。另：API 认 sort=views（实测
+//     views 严格递减），但排行前列几乎全是收费/会员视频，免费过
+//     滤后第 1 页只剩 2 条、SexKBJ 甚至 0 条，做成「最多观看」
+//     tab 会是空页，故不加；最热（trending）已有且第 1 页 25 条免费。
 //   gofile 直链注意：store*.gofile.io 的 mp4 地址会 302 跳到
 //   file-*.gofile.io，且跳转后的地址仍校验 Referer 必须是详情页地址；
 //   播放器跟随跳转时可能丢 Referer 导致 403 黑屏，所以 getPlayinfo 里
@@ -420,26 +426,42 @@ async function search(ext) {
   // creditCost 全 0；RSC 付费过滤仍保留作兜底（站方筛选 + 代码过滤
   // 双保险）。
   // 电视行为（2026-12-04 实测）：往下滑动自动加载、没有翻页功能，
-  // 也不会给 search() 传 page，所以一次调用就要给全：第 1 页带
-  // type=free 已给 24 条免费；page>1 直接返回空，不做翻页透传。
+  // 也不会给 search() 传 page，搜一次只给 24 条电视上就只显示 24 条。
+  // 所以一次调用内连续拉后面几页 type=free 的结果堆在一起返回：
+  // 一直拉到没有新条目为止，最多拉 22 页防死循环（2026-12-04 实测
+  // 约 1.1 秒/页，25 秒预算；热词 BJ 拉 60 页仍未到底，真实总数 ≥1440 条）；
+  // page>1 直接返回空，不做翻页透传。
   if (page > 1) return jsonify({ list: cards })
-  const url = appConfig.site + '/search?q=' + encodeURIComponent(text) + '&type=free'
+  const seen = {}
+  const MAX_PAGES = 22
 
-  try {
-    const { data } = await $fetch.get(url, {
-      headers: {
-        'User-Agent': UA,
-        'Referer': appConfig.site + '/',
-        'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-      },
-    })
-    const html = typeof data === 'string' ? data : JSON.stringify(data || '')
-    const $ = cheerio.load(html)
-    cards = parseSearchCards($, buildSearchCostMap(html), buildSearchCoverMap(html))
-  } catch (e) {
-    $print('search 错误: ' + e)
+  for (let p = 1; p <= MAX_PAGES; p++) {
+    let url = appConfig.site + '/search?q=' + encodeURIComponent(text) + '&type=free'
+    if (p > 1) url += '&page=' + p
+    try {
+      const { data } = await $fetch.get(url, {
+        headers: {
+          'User-Agent': UA,
+          'Referer': appConfig.site + '/',
+          'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+        },
+      })
+      const html = typeof data === 'string' ? data : JSON.stringify(data || '')
+      const $ = cheerio.load(html)
+      const got = parseSearchCards($, buildSearchCostMap(html), buildSearchCoverMap(html))
+      let added = 0
+      got.forEach((c) => {
+        if (!seen[c.vod_id]) { seen[c.vod_id] = true; cards.push(c); added++ }
+      })
+      $print('搜索第 ' + p + ' 页: ' + got.length + ' 条，新增 ' + added + ' 条')
+      if (added === 0) break
+    } catch (e) {
+      $print('search 第 ' + p + ' 页错误: ' + e)
+      break
+    }
   }
 
+  $print('搜索到视频数量: ' + cards.length)
   return jsonify({
     list: cards,
   })

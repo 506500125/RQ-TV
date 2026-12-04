@@ -476,14 +476,15 @@ async function search(ext) {
   // 服务端聚合搜索（2026-12-04）：电视实测确认 XPTV 在搜索结果往下翻时
   // 不给 search() 传 page，搜索只显示第 1 页。所以第 1 页调用内连续拉
   // 后面几页，把免费条目堆在一起一次返回；page>1 直接返回空（第 1 页
-  // 已把聚合结果全给了，避免重复）。达到 24 条或最多拉 3 页就停。
+  // 已把聚合结果全给了，避免重复）。一直拉到没有新条目为止，最多拉
+  // 35 页防死循环（2026-12-04 实测约 0.65 秒/页，25 秒预算；热词 BJ 拉
+  // 60 页仍未到底，真实总数 ≥1440 条）。2026-12-04 用户要求拉满：免费的有多少给多少。
   // 本源无付费过滤：搜索卡片全部可播（embed 解包取 m3u8），直接全收。
   if (page > 1) return jsonify({ list: cards })
   const seen = {}
-  const MAX_PAGES = 3
-  const TARGET = 24
+  const MAX_PAGES = 35
 
-  for (let p = 1; p <= MAX_PAGES && cards.length < TARGET; p++) {
+  for (let p = 1; p <= MAX_PAGES; p++) {
     // 搜索翻页：站内分页链接是 /page/N/?s=<词>，
     // &paged=N 与它返回完全相同的内容，两者都可用，这里用站内链接的写法。
     let url = appConfig.site + '/?s=' + encodeURIComponent(text)

@@ -7,6 +7,14 @@
 //         分类页：/zaixianbofang（在线播放）、/jxzy（精选资源）、
 //         /quan（密·圈）、/hj（合集专区），翻页 /<分类>/page/N
 //         （/zaixianbofang/page/2 实测 200，第 2 页 0 重叠）。
+//         WP 分类共 108 个（2026-12-04 拉 /wp-json/wp/v2/categories
+//         核实），但只有视频帖分类能做 tab：/rosishipin（ROSI视频，
+//         1619 篇）、/wbb（袜啵啵，1593 篇）列表封面就是 vod.gif、
+//         与在线播放同款可播。/jxzy、/quan、/hj 的帖子全是「下载」
+//         资源帖（parseCards 按徽标过滤后 0 条），/ligui-zaixianbofang
+//         （丽柜）是图集帖、详情页无任何视频元素，都不能做 tab。
+//         站内无热门排行（首页无热门/排行入口、REST 无按浏览量排序），
+//         所以加不了最热。
 //   搜索：/?s=<关键词>（/?s=足 实测 200，20 条），翻页 /page/N/?s=<关键词>
 //         （实测第 2 页 20 条全新、0 重叠）；电视实测（2026-12-04）确认
 //         XPTV 搜索下拉不传 page，search() 已改为服务端聚合。
@@ -46,6 +54,18 @@ const appConfig = {
       name: '在线播放',
       ext: {
         id: '/zaixianbofang',
+      },
+    },
+    {
+      name: 'ROSI视频',
+      ext: {
+        id: '/rosishipin',
+      },
+    },
+    {
+      name: '袜啵啵',
+      ext: {
+        id: '/wbb',
       },
     },
   ],
@@ -309,14 +329,15 @@ async function search(ext) {
   // 服务端聚合搜索（2026-12-04）：电视实测确认 XPTV 在搜索结果往下翻时
   // 不给 search() 传 page，搜索只显示第 1 页。所以第 1 页调用内连续拉
   // 后面几页，把条目堆在一起一次返回；page>1 直接返回空（第 1 页
-  // 已把聚合结果全给了，避免重复）。达到 24 条或最多拉 3 页就停。
+  // 已把聚合结果全给了，避免重复）。最多拉 5 页、拉到没有新条目
+  // 为止（2026-12-04 探测：搜“足”每页 20 条、0 重叠，5 页共 100 条，
+  // 三次总耗时 21.3/10.9/13.5 秒，中位 13.5 秒，在约 15 秒内）。
   // 免费判断复用 parseCards：按「下载」徽标过滤下载帖，只留视频帖。
   if (page > 1) return jsonify({ list: cards })
   const seen = {}
-  const MAX_PAGES = 3
-  const TARGET = 24
+  const MAX_PAGES = 5
 
-  for (let p = 1; p <= MAX_PAGES && cards.length < TARGET; p++) {
+  for (let p = 1; p <= MAX_PAGES; p++) {
     // 搜索翻页：/page/N/?s=<词>，实测第 2 页 20 条全新、0 重叠。
     let url = appConfig.site + '/?s=' + encodeURIComponent(text)
     if (p > 1) url = appConfig.site + '/page/' + p + '/?s=' + encodeURIComponent(text)
