@@ -16,6 +16,13 @@
 //     （2026-12-04 核实，见 koreanbj.js 头注），Soop/Panda TV 等
 //     平台分类做不了；sort=views 排行前列免费过滤后第 1 页 0 条，
 //     「最多观看」tab 会是空页，故不加。
+//   内容标签分类（2026-12-04）：站方 /tags 页有 3059 个标签，取与
+//     SKBJ 同款 5 个（Cosplay、低胸、巨乳、短裙、内衣），走 HTML
+//     列表页 /videos?tag=<slug>&type=free（API 不认 tag）；未加
+//     type=free 时每页 24 条只有 1 条免费，加后 24 条全免费，
+//     第 1/2 页 0 重叠、封面全在。价格字段是 RSC 写法
+//     creditCost:0,isPremium:!0（不是 JSON 的 "creditCost":0），
+//     按 slug 锚定解析，实测 24/24 配对正确。
 //   gofile 直链注意：store*.gofile.io 的 mp4 地址会 302 跳到
 //   file-*.gofile.io，且跳转后的地址仍校验 Referer 必须是详情页地址；
 //   播放器跟随跳转时可能丢 Referer 导致 403 黑屏，所以 getPlayinfo 里
@@ -41,6 +48,42 @@ const appConfig = {
       name: '最热',
       ext: {
         sort: 'trending',
+      },
+    },
+    {
+      name: 'Cosplay',
+      ext: {
+        tag: 'cosplay',
+      },
+    },
+    {
+      name: '低胸',
+      ext: {
+        tag: 'cleavage',
+      },
+    },
+    {
+      name: '巨乳',
+      ext: {
+        tag: 'large-breasts',
+      },
+    },
+    {
+      name: '短裙',
+      ext: {
+        tag: 'skirt',
+      },
+    },
+    {
+      name: '内衣',
+      ext: {
+        tag: 'underwear',
+      },
+    },
+    {
+      name: '臀部',
+      ext: {
+        tag: 'ass',
       },
     },
   ],
@@ -86,6 +129,92 @@ function parseJson(data) {
   return data
 }
 
+// 从标签列表页的服务端数据（RSC payload）里按 slug 建价格表。
+// 每个视频对象形如：
+//   slug:"...",title:"...",thumbnailUrl:"...",coverUrl:"...",
+//   previewVideoUrl:"...",durationSeconds:3122,...,creditCost:0,isPremium:!0
+// 注意价格字段是 RSC 写法 creditCost:0,isPremium:!0，不是 JSON 的
+// "creditCost":0。按 slug 锚定解析（实测标签页 24/24 配对正确，
+// 与 type=free 页交叉验证过）；不要用 videos-media 锚定，它在
+// 标签页上只能命中 0–2 条。
+// 返回 { slug: { cost, premium } }。拿不到价格信息时返回空表，调用方
+// 保留全部卡片（宁可多显示，不可误删）。
+function buildCostMap(html) {
+  var map = {}
+  if (!html) return map
+  var re = /slug:"([A-Za-z0-9\-_]+)"[\s\S]{0,900}?creditCost:(\d+),isPremium:(!0|!1)/g
+  var m
+  while ((m = re.exec(html)) !== null) {
+    map[m[1]] = { cost: parseInt(m[2], 10) || 0, premium: m[3] === '!0' }
+  }
+  return map
+}
+
+// 从标签列表页的服务端数据里按 slug 建封面表（img 拿不到时的兜底）。
+function buildCoverMap(html) {
+  var map = {}
+  if (!html) return map
+  var re = /slug:"([A-Za-z0-9\-_]+)"[\s\S]{0,800}?coverUrl:"([^"]+)"/g
+  var m
+  while ((m = re.exec(html)) !== null) {
+    if (m[2] && m[2].indexOf('http') === 0) map[m[1]] = m[2]
+  }
+  return map
+}
+
+// 封面优先级：img 的真实 src（非占位图）> RSC 的 coverUrl >
+// srcSet 第一项；占位图（data: 或含 placeholder）不算。
+function pickTagCover(img, rscCover) {
+  var src = img ? String(img.attr('src') || '').trim() : ''
+  if (src && src.indexOf('data:') !== 0 && src.indexOf('placeholder') === -1) return src
+  if (rscCover) return rscCover
+  var ss = img ? (img.attr('srcSet') || img.attr('srcset') || '') : ''
+  if (ss) {
+    var first = String(ss).split(',')[0].trim().split(/\s+/)[0]
+    if (first && first.indexOf('http') === 0) return first
+  }
+  return ''
+}
+
+// 解析标签列表页卡片：<a aria-label="标题" href="/videos/<slug>">，内含
+// <img> 封面和右下角时长徽标。按 slug 查价格表过滤收费/会员视频
+// （creditCost>0 或 isPremium 的不显示，与 isFree 语义一致）；
+// 价格表里没这个 slug 时保留。
+function parseTagCards($, costMap, coverMap) {
+  const cards = []
+  const seen = {}
+  $('a[aria-label][href^="/videos/"]').each((_, el) => {
+    const a = $(el)
+    const href = a.attr('href') || ''
+    if (!href || seen[href]) return
+    const title = (a.attr('aria-label') || '').trim() || a.find('h3').first().text().trim()
+    if (!title) return
+    seen[href] = true
+    const slug = href.replace(/^\/videos\//, '').replace(/\/$/, '')
+    const info = (costMap && costMap[slug]) || null
+    if (info && (info.cost > 0 || info.premium)) return
+    const img = a.find('img').first()
+    const cover = pickTagCover(img, (coverMap && coverMap[slug]) || '')
+    let duration = ''
+    a.find('span').each((_, sp) => {
+      const t = $(sp).text().trim()
+      if (/^\d{1,2}:\d{2}(:\d{2})?$/.test(t)) duration = t
+    })
+    const detailUrl = appConfig.site + href
+    cards.push({
+      vod_id: detailUrl,
+      vod_name: title,
+      vod_pic: cover,
+      vod_remarks: duration,
+      ext: {
+        url: detailUrl,
+        slug: slug,
+      },
+    })
+  })
+  return cards
+}
+
 async function getConfig() {
   return jsonify(appConfig)
 }
@@ -93,8 +222,37 @@ async function getConfig() {
 async function getCards(ext) {
   ext = argsify(ext)
   let cards = []
-  const sort = ext.sort || 'newest'
   const page = ext.page || 1
+
+  // 内容标签分类走 HTML 列表页（2026-12-04）：/api/videos 不认 tag 参数，
+  // /videos?tag=<slug> 是站方标签页，每页 24 条；加 &type=free 后 24 条
+  // 全免费，代码付费过滤作兜底。标签取自站方 /tags 页（与 SKBJ 同款
+  // 5 个：Cosplay、低胸、巨乳、短裙、内衣）。
+  if (ext.tag) {
+    let url = appConfig.site + '/videos?tag=' + encodeURIComponent(ext.tag) + '&type=free'
+    if (page > 1) url += '&page=' + page
+    try {
+      const { data } = await $fetch.get(url, {
+        headers: {
+          'User-Agent': UA,
+          'Referer': appConfig.site + '/',
+          'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+          'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
+        },
+      })
+      const html = typeof data === 'string' ? data : JSON.stringify(data || '')
+      const $ = cheerio.load(html)
+      cards = parseTagCards($, buildCostMap(html), buildCoverMap(html))
+      $print('抓到视频数量: ' + cards.length)
+    } catch (e) {
+      $print('getCards 错误: ' + e)
+    }
+    return jsonify({
+      list: cards,
+    })
+  }
+
+  const sort = ext.sort || 'newest'
   const url = appConfig.site + '/api/videos?sort=' + encodeURIComponent(sort) + '&limit=24&page=' + page
 
   try {

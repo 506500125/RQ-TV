@@ -4,9 +4,10 @@
 //   列表：/videos?page=N，卡片 <a href="/videos/<slug>">，内含 img（封面）、
 //         <h2> 标题、时长 <span class="absolute right-2 bottom-2">、观看数。
 //         分类：/videos?duration=long|medium|short（按时长），默认最新。
-//         内容标签：/videos?tag=<slug>（站方 /tags 页，4022 个标签，
+//         内容标签：/videos?tag=<slug>&type=free（站方 /tags 页，4022 个标签，
 //         按占比排前列：Cosplay、Cleavage、Large Breasts、Skirt、
-//         Underwear 等；2026-12-04 实测过滤有效，第 1/2 页均为新条目）。
+//         Underwear、Ass 等；2026-12-04 实测：不加 type=free 时每页 24 条
+//         只有 3–6 条免费，加后 24 条全免费，第 1/2 页均为新条目）。
 //         注意 /api/videos 不认 tag/type/actor 参数（实测返回与未过滤
 //         完全相同），标签筛选只能走 HTML 列表页，KoreanBJ/SexKBJ 的
 //         API 列表接不上标签分类。
@@ -72,31 +73,37 @@ const appConfig = {
     {
       name: 'Cosplay',
       ext: {
-        id: '/videos?tag=cosplay',
+        id: '/videos?tag=cosplay&type=free',
       },
     },
     {
       name: '低胸',
       ext: {
-        id: '/videos?tag=cleavage',
+        id: '/videos?tag=cleavage&type=free',
       },
     },
     {
       name: '巨乳',
       ext: {
-        id: '/videos?tag=large-breasts',
+        id: '/videos?tag=large-breasts&type=free',
       },
     },
     {
       name: '短裙',
       ext: {
-        id: '/videos?tag=skirt',
+        id: '/videos?tag=skirt&type=free',
       },
     },
     {
       name: '内衣',
       ext: {
-        id: '/videos?tag=underwear',
+        id: '/videos?tag=underwear&type=free',
+      },
+    },
+    {
+      name: '臀部',
+      ext: {
+        id: '/videos?tag=ass&type=free',
       },
     },
   ],
@@ -117,14 +124,17 @@ async function getConfig() {
 
 // 从列表/搜索页的服务端数据（RSC payload）里按 slug 建价格表。
 // 每个视频对象形如：
-//   coverUrl:".../videos-media/<slug>/thumb-xxx.webp",previewVideoUrl:"...",
-//   durationSeconds:140,...,creditCost:128,isPremium:!1
+//   slug:"...",title:"...",coverUrl:".../videos-media/<slug>/thumb-xxx.webp",
+//   previewVideoUrl:"...",durationSeconds:140,...,creditCost:128,isPremium:!1
+// 注意价格字段是 RSC 写法 creditCost:128,isPremium:!0，不是 JSON 的
+// "creditCost":128。按 slug 锚定解析（实测标签页 24/24 配对正确）；
+// 不要用 videos-media 锚定，它在标签页上只能命中 0–2 条。
 // 返回 { slug: { cost, premium } }。拿不到价格信息时返回空表，调用方
 // 保留全部卡片（宁可多显示，不可误删）。
 function buildCostMap(html) {
   var map = {}
   if (!html) return map
-  var re = /videos-media\/([A-Za-z0-9\-_]+)\/[^"]*"[\s\S]{0,600}?creditCost:(\d+),isPremium:(!0|!1)/g
+  var re = /slug:"([A-Za-z0-9\-_]+)"[\s\S]{0,900}?creditCost:(\d+),isPremium:(!0|!1)/g
   var m
   while ((m = re.exec(html)) !== null) {
     map[m[1]] = { cost: parseInt(m[2], 10) || 0, premium: m[3] === '!0' }

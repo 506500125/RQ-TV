@@ -32,6 +32,11 @@
 //     views 严格递减），但排行前列几乎全是收费/会员视频，免费过
 //     滤后第 1 页只剩 2 条、SexKBJ 甚至 0 条，做成「最多观看」
 //     tab 会是空页，故不加；最热（trending）已有且第 1 页 25 条免费。
+//   内容标签分类（2026-12-04）：站方 /tags 页有 3063 个标签，取与
+//     SKBJ 同款 5 个（Cosplay、低胸、巨乳、短裙、内衣），走 HTML
+//     列表页 /videos?tag=<slug>&type=free（API 不认 tag）；未加
+//     type=free 时每页 24 条只有 1 条免费，加后 24 条全免费，
+//     第 1/2 页 0 重叠、封面全在。
 //   gofile 直链注意：store*.gofile.io 的 mp4 地址会 302 跳到
 //   file-*.gofile.io，且跳转后的地址仍校验 Referer 必须是详情页地址；
 //   播放器跟随跳转时可能丢 Referer 导致 403 黑屏，所以 getPlayinfo 里
@@ -57,6 +62,42 @@ const appConfig = {
       name: '最热',
       ext: {
         sort: 'trending',
+      },
+    },
+    {
+      name: 'Cosplay',
+      ext: {
+        tag: 'cosplay',
+      },
+    },
+    {
+      name: '低胸',
+      ext: {
+        tag: 'cleavage',
+      },
+    },
+    {
+      name: '巨乳',
+      ext: {
+        tag: 'large-breasts',
+      },
+    },
+    {
+      name: '短裙',
+      ext: {
+        tag: 'skirt',
+      },
+    },
+    {
+      name: '内衣',
+      ext: {
+        tag: 'underwear',
+      },
+    },
+    {
+      name: '臀部',
+      ext: {
+        tag: 'ass',
       },
     },
   ],
@@ -110,8 +151,37 @@ async function getConfig() {
 async function getCards(ext) {
   ext = argsify(ext)
   let cards = []
-  const sort = ext.sort || 'newest'
   const page = ext.page || 1
+
+  // 内容标签分类走 HTML 列表页（2026-12-04）：/api/videos 不认 tag 参数，
+  // /videos?tag=<slug> 是站方标签页，每页 24 条；加 &type=free 后 24 条
+  // 全免费，代码付费过滤作兜底（与搜索同款双保险）。标签取自站方 /tags
+  // 页（与 SKBJ 同款 5 个：Cosplay、低胸、巨乳、短裙、内衣）。
+  if (ext.tag) {
+    let url = appConfig.site + '/videos?tag=' + encodeURIComponent(ext.tag) + '&type=free'
+    if (page > 1) url += '&page=' + page
+    try {
+      const { data } = await $fetch.get(url, {
+        headers: {
+          'User-Agent': UA,
+          'Referer': appConfig.site + '/',
+          'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+          'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
+        },
+      })
+      const html = typeof data === 'string' ? data : JSON.stringify(data || '')
+      const $ = cheerio.load(html)
+      cards = parseSearchCards($, buildSearchCostMap(html), buildSearchCoverMap(html))
+      $print('抓到视频数量: ' + cards.length)
+    } catch (e) {
+      $print('getCards 错误: ' + e)
+    }
+    return jsonify({
+      list: cards,
+    })
+  }
+
+  const sort = ext.sort || 'newest'
   const url = appConfig.site + '/api/videos?sort=' + encodeURIComponent(sort) + '&limit=48&page=' + page
 
   try {
@@ -329,17 +399,21 @@ async function getPlayinfo(ext) {
   })
 }
 
-// 从搜索页的服务端数据（RSC payload）里按 slug 建价格表。
+// 从搜索页/标签页的服务端数据（RSC payload）里按 slug 建价格表。
 // 每个视频对象形如：
-//   slug:"...",title:"...",thumbnailUrl:".../videos-media/<slug>/thumb-xxx.webp",
-//   coverUrl:".../videos-media/<slug>/thumb-xxx.webp",previewVideoUrl:"...",
-//   durationSeconds:2036,...,creditCost:0,isPremium:!0
+//   slug:"...",title:"...",thumbnailUrl:"...",coverUrl:"...",
+//   previewVideoUrl:"...",durationSeconds:2036,...,creditCost:0,isPremium:!0
+// 注意价格字段是 RSC 写法 creditCost:0,isPremium:!0，不是 JSON 的
+// "creditCost":0。2026-12-04 改按 slug 锚定：旧的 videos-media 锚定
+// 在标签页上只能命中 0 条（KoreanBJ 标签页封面走 skbj.b-cdn.net/videos/，
+// 根本没有 videos-media），搜索页也只能命中 16/24；改后标签页和搜索页
+// 均 24/24 配对正确（与 type=free 页交叉验证过）。
 // 返回 { slug: { cost, premium } }。拿不到价格信息时返回空表，调用方
 // 保留全部卡片（宁可多显示，不可误删）。
 function buildSearchCostMap(html) {
   var map = {}
   if (!html) return map
-  var re = /videos-media\/([A-Za-z0-9\-_]+)\/[^"]*"[\s\S]{0,600}?creditCost:(\d+),isPremium:(!0|!1)/g
+  var re = /slug:"([A-Za-z0-9\-_]+)"[\s\S]{0,900}?creditCost:(\d+),isPremium:(!0|!1)/g
   var m
   while ((m = re.exec(html)) !== null) {
     map[m[1]] = { cost: parseInt(m[2], 10) || 0, premium: m[3] === '!0' }
