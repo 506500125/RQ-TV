@@ -428,12 +428,13 @@ async function search(ext) {
   // 电视行为（2026-12-04 实测）：往下滑动自动加载、没有翻页功能，
   // 也不会给 search() 传 page，搜一次只给 24 条电视上就只显示 24 条。
   // 所以一次调用内连续拉后面几页 type=free 的结果堆在一起返回：
-  // 一直拉到没有新条目为止，最多拉 22 页防死循环（2026-12-04 实测
-  // 约 1.1 秒/页，25 秒预算；热词 BJ 拉 60 页仍未到底，真实总数 ≥1440 条）；
+  // 一直拉到没有新条目为止，最多拉 35 页防死循环（2026-12-04 实测
+  // 约 1.1 秒/页，约 40 秒预算；热词 BJ 拉 60 页仍未到底，真实总数 ≥1440 条；
+  // 用户主要搜主播名、结果少，放宽没事）；
   // page>1 直接返回空，不做翻页透传。
   if (page > 1) return jsonify({ list: cards })
   const seen = {}
-  const MAX_PAGES = 22
+  const MAX_PAGES = 35
 
   for (let p = 1; p <= MAX_PAGES; p++) {
     let url = appConfig.site + '/search?q=' + encodeURIComponent(text) + '&type=free'
