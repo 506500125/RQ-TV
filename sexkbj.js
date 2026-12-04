@@ -317,6 +317,11 @@ async function search(ext) {
   const text = ext.text || ''
   if (!text) return jsonify({ list: cards })
 
+  // 搜索 API 不支持翻页：与 koreanbj.tv 同款 API，实测 &page=2 返回与第 1 页完全相同的 12 条。
+  // 第 2 页起直接返回空列表，避免电视上往下翻出现重复内容。
+  const page = ext.page || 1
+  if (page > 1) return jsonify({ list: cards })
+
   const url = appConfig.site + '/api/search?q=' + encodeURIComponent(text)
 
   try {

@@ -394,6 +394,14 @@ async function search(ext) {
   const text = ext.text || ''
   if (!text) return jsonify({ list: cards })
 
+  // 搜索页不支持翻页：&page=N 会 307 跳回不带 page 的规范地址（2026-12-04
+  // 实测），第 2 页与第 1 页完全相同；且搜索页服务端每页只出 8 条卡片
+  // （原始卡片 8 条、RSC 价格表 8 个 slug，解析没漏；RSC 里多余的 slug
+  // 是标签/分类等非视频对象，不是漏掉的结果）。第 2 页起直接返回空，
+  // 避免电视上往下翻出现重复内容。
+  const page = ext.page || 1
+  if (page > 1) return jsonify({ list: cards })
+
   const url = appConfig.site + '/search?q=' + encodeURIComponent(text)
 
   try {

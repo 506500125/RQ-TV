@@ -12,9 +12,12 @@
 //         WP REST API /wp-json/wp/v2/posts（实测第 2 页 0 重叠）。
 //   搜索：/?s=<关键词>，翻页 /page/N/?s=<关键词>（站内分页链接的写法）；
 //         注意 XPTV 搜索下拉时是否会传 page 尚未验证，搜索翻页只是代码就绪。
-//   详情：播放器是 <IFRAME SRC="https://sexkbj.top/embed/<id>">（VidHide 托管，
-//         带签名的 master.m3u8 藏在一段 Dean Edwards 打包代码里，
-//         getPlayinfo 会现取 embed 页、解包、取出 hls2 的 master.m3u8 再交给播放器。
+//   详情：播放器是 <IFRAME SRC="https://hgcloud.to/e/<id>">（2026-12-04 起
+//         站方改用 hgcloud 系，不再是 sexkbj.top/embed；hgcloud 页只有
+//         452 字节 Loading 壳 + /main.js，main.js 只是 JS 跳转到主域名
+//         hanerix.com / audinifer.com / vibuxer.com，同路径继续，
+//         真播放页仍是 VidHide 式打包 JS，fetchEmbedM3u8 会按主域名
+//         逐个试、解包取出 hls2 的带签名 master.m3u8 再交给播放器。
 //         签名有时效（约 36 小时），每次播放都要现取现解，不能写死。
 //         注意：这台服务器直接请求这条 m3u8 会返回 403（CDN 似乎按 IP/ASN 校验），
 //         电视上的家宽 IP 不一定一样，到底能不能播要在电视上实测。
@@ -147,15 +150,38 @@ function extractM3u8FromEmbed(html) {
   return m ? m[0] : ''
 }
 
+// hgcloud.to 系 embed 的跳转壳（2026-12-04 修）：详情页 iframe 是
+// https://hgcloud.to/e/<id>，该页只有 Loading 壳 + /main.js，main.js
+// （混淆代码，webcrack 解出）只是 JS 跳转：hostname 在
+// hgcloud.to / hglink.to / dhcplay.com 时随机挑一个主域名
+// hanerix.com / audinifer.com / vibuxer.com，同路径继续；
+// 真播放页仍是 VidHide 式打包 JS，现有 unpackPackedJs 可直接解。
+// 服务端 fetch 不执行 JS，所以这里直接按主域名逐个试；
+// 旧的 sexkbj.top/embed 地址不受影响，走原路直接取。
+const HG_SHELL_HOSTS = ['hgcloud.to', 'hglink.to', 'dhcplay.com']
+const HG_MAIN_DOMAINS = ['hanerix.com', 'audinifer.com', 'vibuxer.com']
+
 async function fetchEmbedM3u8(embedUrl) {
-  const { data } = await $fetch.get(embedUrl, {
-    headers: {
-      'User-Agent': UA,
-      'Referer': 'https://sexkbj.com/',
-      'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-    },
-  })
-  return extractM3u8FromEmbed(data)
+  let urls = [embedUrl]
+  const hm = String(embedUrl || '').match(/^https?:\/\/([^\/]+)(\/[^?#]*)(\?[^#]*)?/i)
+  if (hm && HG_SHELL_HOSTS.indexOf(hm[1].toLowerCase()) !== -1) {
+    const path = (hm[2] || '') + (hm[3] || '')
+    urls = HG_MAIN_DOMAINS.map((d) => 'https://' + d + path)
+  }
+  for (const url of urls) {
+    try {
+      const { data } = await $fetch.get(url, {
+        headers: {
+          'User-Agent': UA,
+          'Referer': 'https://sexkbj.com/',
+          'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+        },
+      })
+      const m3u8 = extractM3u8FromEmbed(data)
+      if (m3u8) return m3u8
+    } catch (e) {}
+  }
+  return ''
 }
 
 async function getConfig() {
@@ -377,8 +403,11 @@ async function getPlayinfo(ext) {
     if (isDirectMediaUrl(targetUrl)) {
       finalMediaUrl = targetUrl
     } else if (targetUrl) {
-      // 1) 目标就是 embed 页：直接解包取 m3u8
-      if (targetUrl.indexOf('/embed/') !== -1) {
+      // 1) 目标就是 embed 页：直接解包取 m3u8（sexkbj.top 的 /embed/
+      //    或 hgcloud 系的 /e/<id> 跳转壳，见 fetchEmbedM3u8）
+      const isEmbed = targetUrl.indexOf('/embed/') !== -1 ||
+        HG_SHELL_HOSTS.some((h) => targetUrl.indexOf('://' + h + '/') !== -1)
+      if (isEmbed) {
         finalMediaUrl = await fetchEmbedM3u8(targetUrl)
         playReferer = targetUrl
       }
@@ -460,6 +489,13 @@ async function search(ext) {
     })
 
     const $ = cheerio.load(data)
+    // 无结果时站方页面是 H1 "Nothing found"，但下面还会挂 30 条
+    // “最新视频”推荐卡片（同款 article 结构），不拦就会把推荐
+    // 当成搜索结果返回（2026-12-04 实测冷门词误返回 30 条）。
+    // 第 2 页起无结果会变成 WP 404 页（"Oops! That page can't be
+    // found."），同样挂 30 条推荐，一并拦掉。
+    const h1 = $('h1').first().text().trim()
+    if (/nothing found|can.t be found/i.test(h1)) return jsonify({ list: cards })
     let items = $('article.loop-video, article.thumb-block, .videos-list article, .thumb-block')
 
     const seen = {}

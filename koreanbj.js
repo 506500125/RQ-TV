@@ -7,7 +7,15 @@
 //     sort 只接受 newest / trending；offset 参数无效，用 page 翻页。
 //     2026-12-04：limit 由 24 改为 48（实测可用，limit=100 报 422），
 //     因为免费过滤后每页 24 条只剩 2 条免费，改 48 后免费 6 条/页。
-//   搜索 API：GET /api/search?q=<关键词> 返回 {results:[同上结构]}
+//   搜索：网页版搜索页 https://koreanbj.tv/search?q=<关键词>&page=N
+//     （Next.js SSR，每页 24 条卡片，页间 0 重叠，2026-12-04 实测）。
+//     注意不要用搜索 API（GET /api/search?q=）：它硬上限 12 条且不认
+//     page 参数，第 2 页返回与第 1 页完全相同的 12 条，电视上往下翻
+//     全是重复内容。搜索页卡片：<a aria-label="标题" href="/videos/<slug>">
+//     内含 <img src="https://hentaiworld.b-cdn.net/.../thumb-xxx.webp">；
+//     RSC 数据里每页 24 个 creditCost / isPremium / coverUrl，与列表页
+//     同款，可按 slug 建付费过滤表。page=1 会 307 跳到不带 page 参数的
+//     规范地址，请求时 page=1 不带参数，page>1 才加 &page=N。
 //   详情页：https://koreanbj.tv/videos/<slug>（服务端渲染），免费视频在页面里有
 //     <video src="https://store*.gofile.io/download/direct/<id>/<file>.mp4">；
 //     videoUrl 字段有时是 null，别只认它。收费视频 videoUrl:null 且无
@@ -313,27 +321,113 @@ async function getPlayinfo(ext) {
   })
 }
 
+// 从搜索页的服务端数据（RSC payload）里按 slug 建价格表。
+// 每个视频对象形如：
+//   slug:"...",title:"...",thumbnailUrl:".../videos-media/<slug>/thumb-xxx.webp",
+//   coverUrl:".../videos-media/<slug>/thumb-xxx.webp",previewVideoUrl:"...",
+//   durationSeconds:2036,...,creditCost:0,isPremium:!0
+// 返回 { slug: { cost, premium } }。拿不到价格信息时返回空表，调用方
+// 保留全部卡片（宁可多显示，不可误删）。
+function buildSearchCostMap(html) {
+  var map = {}
+  if (!html) return map
+  var re = /videos-media\/([A-Za-z0-9\-_]+)\/[^"]*"[\s\S]{0,600}?creditCost:(\d+),isPremium:(!0|!1)/g
+  var m
+  while ((m = re.exec(html)) !== null) {
+    map[m[1]] = { cost: parseInt(m[2], 10) || 0, premium: m[3] === '!0' }
+  }
+  return map
+}
+
+// 从搜索页的服务端数据里按 slug 建封面表（img 拿不到时的兜底）。
+function buildSearchCoverMap(html) {
+  var map = {}
+  if (!html) return map
+  var re = /slug:"([A-Za-z0-9\-_]+)"[\s\S]{0,800}?coverUrl:"([^"]+)"/g
+  var m
+  while ((m = re.exec(html)) !== null) {
+    if (m[2] && m[2].indexOf('http') === 0) map[m[1]] = m[2]
+  }
+  return map
+}
+
+// 封面优先级：img 的真实 src（非占位图）> RSC 的 coverUrl >
+// srcSet 第一项；占位图（data: 或含 placeholder）不算。
+function pickSearchCover(img, rscCover) {
+  var src = img ? String(img.attr('src') || '').trim() : ''
+  if (src && src.indexOf('data:') !== 0 && src.indexOf('placeholder') === -1) return src
+  if (rscCover) return rscCover
+  var ss = img ? (img.attr('srcSet') || img.attr('srcset') || '') : ''
+  if (ss) {
+    var first = String(ss).split(',')[0].trim().split(/\s+/)[0]
+    if (first && first.indexOf('http') === 0) return first
+  }
+  return ''
+}
+
+// 解析搜索页卡片：<a aria-label="标题" href="/videos/<slug>">，内含
+// <img> 封面和右下角时长徽标。按 slug 查价格表过滤收费/会员视频
+// （creditCost>0 或 isPremium 的不显示，与 isFree 语义一致）；
+// 价格表里没这个 slug 时保留。
+function parseSearchCards($, costMap, coverMap) {
+  const cards = []
+  const seen = {}
+  $('a[aria-label][href^="/videos/"]').each((_, el) => {
+    const a = $(el)
+    const href = a.attr('href') || ''
+    if (!href || seen[href]) return
+    const title = (a.attr('aria-label') || '').trim() || a.find('h3').first().text().trim()
+    if (!title) return
+    seen[href] = true
+    const slug = href.replace(/^\/videos\//, '').replace(/\/$/, '')
+    const info = (costMap && costMap[slug]) || null
+    if (info && (info.cost > 0 || info.premium)) return
+    const img = a.find('img').first()
+    const cover = pickSearchCover(img, (coverMap && coverMap[slug]) || '')
+    let duration = ''
+    a.find('span').each((_, sp) => {
+      const t = $(sp).text().trim()
+      if (/^\d{1,2}:\d{2}(:\d{2})?$/.test(t)) duration = t
+    })
+    const detailUrl = appConfig.site + href
+    cards.push({
+      vod_id: detailUrl,
+      vod_name: title,
+      vod_pic: cover,
+      vod_remarks: duration,
+      ext: {
+        url: detailUrl,
+        slug: slug,
+      },
+    })
+  })
+  return cards
+}
+
 async function search(ext) {
   ext = argsify(ext)
   let cards = []
   const text = ext.text || ''
   if (!text) return jsonify({ list: cards })
-
-  const url = appConfig.site + '/api/search?q=' + encodeURIComponent(text)
+  const page = ext.page || 1
+  // 搜索 API（/api/search?q=）硬上限 12 条且不认 page，第 2 页返回与
+  // 第 1 页完全相同的 12 条，电视上往下翻全是重复内容，所以改走网页版
+  // 搜索页 /search?q=<词>&page=N，每页 24 条，页间 0 重叠（2026-12-04
+  // 实测）。page=1 不带 page 参数（带了会 307 跳到规范地址）。
+  let url = appConfig.site + '/search?q=' + encodeURIComponent(text)
+  if (page > 1) url += '&page=' + page
 
   try {
     const { data } = await $fetch.get(url, {
       headers: {
         'User-Agent': UA,
         'Referer': appConfig.site + '/',
-        'Accept': 'application/json, */*',
+        'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
       },
     })
-    const json = parseJson(data)
-    const results = (json && json.results) || []
-    results.forEach((v) => {
-      if (v && v.slug && isFree(v)) cards.push(mapVideo(v))
-    })
+    const html = typeof data === 'string' ? data : JSON.stringify(data || '')
+    const $ = cheerio.load(html)
+    cards = parseSearchCards($, buildSearchCostMap(html), buildSearchCoverMap(html))
   } catch (e) {
     $print('search 错误: ' + e)
   }
