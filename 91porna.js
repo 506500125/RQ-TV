@@ -17,7 +17,9 @@
 //         month_hot 上月最热、now_month_comment 本月讨论、
 //         max_collect 收藏最多。
 //   搜索：/comic/index/search?keyword=<关键词>（站内链接实测格式，
-//         搜索结果页结构与列表页相同，用同一解析）。
+//         搜索结果页结构与列表页相同，用同一解析）。翻页 &page=N，
+//         每页 24 条、0 重叠。电视实测 XPTV 搜索下拉不传 page，所以
+//         search() 内一次聚合拉 2 页（最多 48 条），page>1 直接返回空。
 //   详情：/comic/index/detail?video_key=N，静态 HTML 里没有直链。
 //         播放走接口：POST /api/posts/<id>/playback，body 为空
 //         JSON {}，Content-Type: application/json（详情页内嵌
@@ -575,14 +577,33 @@ async function search(ext) {
   if (!text) return jsonify({ list: cards })
   const page = ext.page || 1
 
-  // 搜索翻页（2026-12-04 修）：&page=N，实测第 2 页 24 条全新、0 重叠。
-  // 注意：XPTV 搜索下拉时是否会传 page 尚未验证，这项只是代码就绪。
-  // 只改搜索、不碰封面（封面 data: 路线暂时不动）。
-  const url = appConfig.site + '/comic/index/search?keyword=' + encodeURIComponent(text) + (page > 1 ? '&page=' + page : '')
+  // 电视实测（2026-12-04）：XPTV 搜索下拉时不传 page，搜索只显示
+  // 第 1 页，所以第 1 次调用内连续拉后面页、堆在一起返回；page>1
+  // 直接返回空（第 1 页已含全部聚合结果，避免重复）。
+  // 搜索翻页 &page=N，实测第 2 页 24 条全新、0 重叠。
+  // 只聚 2 页：每页封面都要 AES 解密，耗时随页数线性涨，2 页实测
+  // 11~25 秒（3 次：11.3/24.6/25.2 秒，波动在封面解密）；目标 48 条
+  // 目标定 24 的话聚合等于没聚。只改搜索、不碰封面（封面 data:
+  // 路线暂时不动）。
+  if (page > 1) return jsonify({ list: cards })
+  const MAX_PAGES = 2
+  const TARGET = 48
+  const seen = {}
 
   try {
-    cards = await fetchCards(url)
-    $print('搜索到视频数量: ' + cards.length)
+    for (let p = 1; p <= MAX_PAGES && cards.length < TARGET; p++) {
+      const url = appConfig.site + '/comic/index/search?keyword=' + encodeURIComponent(text) + (p > 1 ? '&page=' + p : '')
+      const pageCards = await fetchCards(url)
+      if (!pageCards.length) break
+      for (const c of pageCards) {
+        if (!c.vod_id || seen[c.vod_id]) continue
+        seen[c.vod_id] = true
+        cards.push(c)
+        if (cards.length >= TARGET) break
+      }
+    }
+    $print('搜索聚合到视频数量: ' + cards.length)
+    // 封面一次批量解密（整单 15 秒上限，超时没解完的保留原地址）
     await decorateCovers(cards)
   } catch (e) {
     $print('search 错误: ' + e)

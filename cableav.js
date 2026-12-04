@@ -313,17 +313,35 @@ async function search(ext) {
   if (!text) return jsonify({ list: cards })
   const page = ext.page || 1
 
+  // 服务端聚合搜索（2026-12-04）：电视实测确认 XPTV 在搜索结果往下翻时
+  // 不给 search() 传 page，搜索只显示第 1 页。所以第 1 页调用内连续拉
+  // 后面几页，把条目堆在一起一次返回；page>1 直接返回空（第 1 页
+  // 已把聚合结果全给了，避免重复）。达到 24 条或最多拉 3 页就停。
+  // 本源无付费内容：搜索卡片全部可播，直接全收。
+  if (page > 1) return jsonify({ list: cards })
+  const seen = {}
+  const MAX_PAGES = 3
+  const TARGET = 24
+
   // 2026-12-04 改版后搜索参数是 ?q=（旧 ?k= 会 301 到 ?q=，能用但应改）；
   // 搜索翻页 ?page=N，实测第 2 页 12 条全新、0 重叠。
-  let url = appConfig.site + '/search?q=' + encodeURIComponent(text)
-  if (page > 1) url += '&page=' + page
-
-  try {
-    cards = await fetchCards(url)
-    $print('搜索到视频数量: ' + cards.length)
-  } catch (e) {
-    $print('search 错误: ' + e)
+  for (let p = 1; p <= MAX_PAGES && cards.length < TARGET; p++) {
+    let url = appConfig.site + '/search?q=' + encodeURIComponent(text)
+    if (p > 1) url += '&page=' + p
+    try {
+      const got = await fetchCards(url)
+      let added = 0
+      got.forEach((c) => {
+        if (!seen[c.vod_id]) { seen[c.vod_id] = true; cards.push(c); added++ }
+      })
+      $print('搜索第 ' + p + ' 页: ' + got.length + ' 条，新增 ' + added + ' 条')
+      if (added === 0) break
+    } catch (e) {
+      $print('search 第 ' + p + ' 页错误: ' + e)
+      break
+    }
   }
 
+  $print('搜索到视频数量: ' + cards.length)
   return jsonify({ list: cards })
 }

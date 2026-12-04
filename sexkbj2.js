@@ -11,7 +11,8 @@
 //         第 2 页与第 1 页完全相同（2026-12-04 实测），最新 tab 已改走
 //         WP REST API /wp-json/wp/v2/posts（实测第 2 页 0 重叠）。
 //   搜索：/?s=<关键词>，翻页 /page/N/?s=<关键词>（站内分页链接的写法）；
-//         注意 XPTV 搜索下拉时是否会传 page 尚未验证，搜索翻页只是代码就绪。
+//         电视实测（2026-12-04）确认 XPTV 搜索下拉不传 page，search() 已改
+//         为服务端聚合：第 1 页调用内连拉 3 页、凑够 24 条一次返回。
 //   详情：播放器是 <IFRAME SRC="https://hgcloud.to/e/<id>">（2026-12-04 起
 //         站方改用 hgcloud 系，不再是 sexkbj.top/embed；hgcloud 页只有
 //         452 字节 Loading 壳 + /main.js，main.js 只是 JS 跳转到主域名
@@ -472,57 +473,73 @@ async function search(ext) {
   if (!text) return jsonify({ list: cards })
   const page = ext.page || 1
 
-  // 搜索翻页（2026-12-04 修）：站内分页链接是 /page/N/?s=<词>，
-  // &paged=N 与它返回完全相同的内容，两者都可用，这里用站内链接的写法。
-  // 注意：XPTV 搜索下拉时是否会传 page 尚未验证，这项只是代码就绪。
-  // 另外站内搜索每页有重复卡片，seen 去重；页间仍有约 6 条重叠，
-  // 是站方置顶帖每页都出现造成的，JS 侧无法根治。
-  let url = appConfig.site + '/?s=' + encodeURIComponent(text)
-  if (page > 1) url = appConfig.site + '/page/' + page + '/?s=' + encodeURIComponent(text)
+  // 服务端聚合搜索（2026-12-04）：电视实测确认 XPTV 在搜索结果往下翻时
+  // 不给 search() 传 page，搜索只显示第 1 页。所以第 1 页调用内连续拉
+  // 后面几页，把免费条目堆在一起一次返回；page>1 直接返回空（第 1 页
+  // 已把聚合结果全给了，避免重复）。达到 24 条或最多拉 3 页就停。
+  // 本源无付费过滤：搜索卡片全部可播（embed 解包取 m3u8），直接全收。
+  if (page > 1) return jsonify({ list: cards })
+  const seen = {}
+  const MAX_PAGES = 3
+  const TARGET = 24
 
-  try {
-    const { data } = await $fetch.get(url, {
-      headers: {
-        'User-Agent': UA,
-        'Referer': 'https://sexkbj.com/',
-      },
-    })
+  for (let p = 1; p <= MAX_PAGES && cards.length < TARGET; p++) {
+    // 搜索翻页：站内分页链接是 /page/N/?s=<词>，
+    // &paged=N 与它返回完全相同的内容，两者都可用，这里用站内链接的写法。
+    let url = appConfig.site + '/?s=' + encodeURIComponent(text)
+    if (p > 1) url = appConfig.site + '/page/' + p + '/?s=' + encodeURIComponent(text)
 
-    const $ = cheerio.load(data)
-    // 无结果时站方页面是 H1 "Nothing found"，但下面还会挂 30 条
-    // “最新视频”推荐卡片（同款 article 结构），不拦就会把推荐
-    // 当成搜索结果返回（2026-12-04 实测冷门词误返回 30 条）。
-    // 第 2 页起无结果会变成 WP 404 页（"Oops! That page can't be
-    // found."），同样挂 30 条推荐，一并拦掉。
-    const h1 = $('h1').first().text().trim()
-    if (/nothing found|can.t be found/i.test(h1)) return jsonify({ list: cards })
-    let items = $('article.loop-video, article.thumb-block, .videos-list article, .thumb-block')
+    try {
+      const { data } = await $fetch.get(url, {
+        headers: {
+          'User-Agent': UA,
+          'Referer': 'https://sexkbj.com/',
+        },
+      })
 
-    const seen = {}
-    items.each((_, el) => {
-      const a = $(el).find('a').first()
-      let href = a.attr('href') || ''
-      let title = a.attr('data-title') || $(el).find('img').attr('alt') || ''
-      let cover = $(el).find('img').attr('src') || $(el).find('img').attr('data-src') || ''
-      let duration = $(el).find('.duration').text().trim() || ''
+      const $ = cheerio.load(data)
+      // 无结果时站方页面是 H1 "Nothing found"，但下面还会挂 30 条
+      // “最新视频”推荐卡片（同款 article 结构），不拦就会把推荐
+      // 当成搜索结果返回（2026-12-04 实测冷门词误返回 30 条）。
+      // 第 2 页起无结果会变成 WP 404 页（"Oops! That page can't be
+      // found."），同样挂 30 条推荐，一并拦掉。聚合时任一页判到
+      // 无结果 H1 即停止继续拉。
+      const h1 = $('h1').first().text().trim()
+      if (/nothing found|can.t be found/i.test(h1)) break
+      let items = $('article.loop-video, article.thumb-block, .videos-list article, .thumb-block')
 
-      if (href && title) {
-        if (!href.startsWith('http')) href = appConfig.site + href
-        if (seen[href]) return
-        seen[href] = true
-        cards.push({
-          vod_id: href,
-          vod_name: title.trim(),
-          vod_pic: cover,
-          vod_remarks: duration,
-          ext: {
-            url: href,
-          },
-        })
-      }
-    })
-  } catch (e) {
-    $print('search 错误: ' + e)
+      // 站内每页有重复卡片（同一视频出现两次），且页间仍有约 6 条重叠，
+      // 是站方置顶帖每页都出现造成的；seen 跨页去重。
+      let added = 0
+      items.each((_, el) => {
+        const a = $(el).find('a').first()
+        let href = a.attr('href') || ''
+        let title = a.attr('data-title') || $(el).find('img').attr('alt') || ''
+        let cover = $(el).find('img').attr('src') || $(el).find('img').attr('data-src') || ''
+        let duration = $(el).find('.duration').text().trim() || ''
+
+        if (href && title) {
+          if (!href.startsWith('http')) href = appConfig.site + href
+          if (seen[href]) return
+          seen[href] = true
+          added++
+          cards.push({
+            vod_id: href,
+            vod_name: title.trim(),
+            vod_pic: cover,
+            vod_remarks: duration,
+            ext: {
+              url: href,
+            },
+          })
+        }
+      })
+      // 本页一个新条目都没加（已到底或结构变了），不用再往后拉
+      if (added === 0) break
+    } catch (e) {
+      $print('search 错误: ' + e)
+      break
+    }
   }
 
   return jsonify({

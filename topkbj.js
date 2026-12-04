@@ -234,24 +234,46 @@ async function search(ext) {
   if (!text) return jsonify({ list: cards })
   const page = ext.page || 1
 
-  // 搜索翻页（2026-12-04 修）：&page=N，实测第 2 页 24 条全新、0 重叠。
-  // 注意：XPTV 搜索下拉时是否会传 page 尚未验证，这项只是代码就绪。
-  let url = appConfig.site + '/search?q=' + encodeURIComponent(text)
-  if (page > 1) url += '&page=' + page
+  // 服务端聚合搜索（2026-12-04）：电视实测确认 XPTV 在搜索结果往下翻时
+  // 不给 search() 传 page，搜索只显示第 1 页。所以第 1 页调用内连续拉
+  // 后面几页，把条目堆在一起一次返回；page>1 直接返回空（第 1 页
+  // 已把聚合结果全给了，避免重复）。达到 24 条或最多拉 3 页就停。
+  // 本源无付费过滤：搜索卡片全部可播，直接全收。
+  if (page > 1) return jsonify({ list: cards })
+  const seen = {}
+  const MAX_PAGES = 3
+  const TARGET = 24
 
-  try {
-    const { data } = await $fetch.get(url, {
-      headers: {
-        'User-Agent': UA,
-        'Referer': appConfig.site + '/',
-        'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-      },
-    })
-    const html = typeof data === 'string' ? data : JSON.stringify(data || '')
-    const $ = cheerio.load(html)
-    cards = parseCards($)
-  } catch (e) {
-    $print('search 错误: ' + e)
+  for (let p = 1; p <= MAX_PAGES && cards.length < TARGET; p++) {
+    // 搜索翻页：&page=N，实测第 2 页 24 条全新、0 重叠。
+    let url = appConfig.site + '/search?q=' + encodeURIComponent(text)
+    if (p > 1) url += '&page=' + p
+
+    try {
+      const { data } = await $fetch.get(url, {
+        headers: {
+          'User-Agent': UA,
+          'Referer': appConfig.site + '/',
+          'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+        },
+      })
+      const html = typeof data === 'string' ? data : JSON.stringify(data || '')
+      const $ = cheerio.load(html)
+      // parseCards 内已做页内去重；这里再做跨页去重。
+      const pageCards = parseCards($)
+      let added = 0
+      pageCards.forEach((c) => {
+        if (seen[c.vod_id]) return
+        seen[c.vod_id] = true
+        added++
+        cards.push(c)
+      })
+      // 本页一个新条目都没加（已到底或无结果），不用再往后拉
+      if (added === 0) break
+    } catch (e) {
+      $print('search 错误: ' + e)
+      break
+    }
   }
 
   return jsonify({

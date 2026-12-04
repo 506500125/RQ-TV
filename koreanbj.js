@@ -7,8 +7,10 @@
 //     sort 只接受 newest / trending；offset 参数无效，用 page 翻页。
 //     2026-12-04：limit 由 24 改为 48（实测可用，limit=100 报 422），
 //     因为免费过滤后每页 24 条只剩 2 条免费，改 48 后免费 6 条/页。
-//   搜索：网页版搜索页 https://koreanbj.tv/search?q=<关键词>&page=N
-//     （Next.js SSR，每页 24 条卡片，页间 0 重叠，2026-12-04 实测）。
+//   搜索：网页版搜索页 https://koreanbj.tv/search?q=<关键词>&type=free
+//     （Next.js SSR，每页 24 条）。免费筛选 &type=free（站内
+//     VideoFilterBar 同款）：搜 "BJ" 第 1 页 24 条、creditCost 全 0；
+//     RSC 付费过滤保留作兜底。电视不传 page，page>1 直接返回空。
 //     注意不要用搜索 API（GET /api/search?q=）：它硬上限 12 条且不认
 //     page 参数，第 2 页返回与第 1 页完全相同的 12 条，电视上往下翻
 //     全是重复内容。搜索页卡片：<a aria-label="标题" href="/videos/<slug>">
@@ -412,10 +414,16 @@ async function search(ext) {
   const page = ext.page || 1
   // 搜索 API（/api/search?q=）硬上限 12 条且不认 page，第 2 页返回与
   // 第 1 页完全相同的 12 条，电视上往下翻全是重复内容，所以改走网页版
-  // 搜索页 /search?q=<词>&page=N，每页 24 条，页间 0 重叠（2026-12-04
-  // 实测）。page=1 不带 page 参数（带了会 307 跳到规范地址）。
-  let url = appConfig.site + '/search?q=' + encodeURIComponent(text)
-  if (page > 1) url += '&page=' + page
+  // 搜索页 /search?q=<词>，每页 24 条（2026-12-04 实测）。
+  // 免费筛选（2026-12-04）：站方搜索页自带 &type=free 参数（与站内
+  // VideoFilterBar 的 free 选项同款），搜 "BJ" 第 1 页 24 条
+  // creditCost 全 0；RSC 付费过滤仍保留作兜底（站方筛选 + 代码过滤
+  // 双保险）。
+  // 电视行为（2026-12-04 实测）：往下滑动自动加载、没有翻页功能，
+  // 也不会给 search() 传 page，所以一次调用就要给全：第 1 页带
+  // type=free 已给 24 条免费；page>1 直接返回空，不做翻页透传。
+  if (page > 1) return jsonify({ list: cards })
+  const url = appConfig.site + '/search?q=' + encodeURIComponent(text) + '&type=free'
 
   try {
     const { data } = await $fetch.get(url, {

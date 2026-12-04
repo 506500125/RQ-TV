@@ -394,15 +394,17 @@ async function search(ext) {
   const text = ext.text || ''
   if (!text) return jsonify({ list: cards })
 
-  // 搜索页不支持翻页：&page=N 会 307 跳回不带 page 的规范地址（2026-12-04
-  // 实测），第 2 页与第 1 页完全相同；且搜索页服务端每页只出 8 条卡片
-  // （原始卡片 8 条、RSC 价格表 8 个 slug，解析没漏；RSC 里多余的 slug
-  // 是标签/分类等非视频对象，不是漏掉的结果）。第 2 页起直接返回空，
-  // 避免电视上往下翻出现重复内容。
+  // 搜索走站方免费筛选（2026-12-04 实测）：/search?type=free&q=<词>
+  // 第 1 页 24 条、creditCost 全 0（全免费）；第 2 页另外 24 条、0 重叠，
+  // 是真翻页（不是 307 跳回）——第 1/2 页都已实测，仅用于确认参数有效。
+  // 但电视是往下滑动自动加载、没有翻页功能，实测也不会给 search() 传
+  // page，所以 search() 只取第 1 页一次给全 24 条免费；page>1 直接返回
+  // 空列表。参数顺序用站方规范形式 type 在前——?q=<词>&type=free 会
+  // 301 跳到 ?type=free&q=<词>，直接写规范形式少一次跳转。
+  // parseCards 里的付费过滤保留作兜底（双保险）。
   const page = ext.page || 1
   if (page > 1) return jsonify({ list: cards })
-
-  const url = appConfig.site + '/search?q=' + encodeURIComponent(text)
+  const url = appConfig.site + '/search?type=free&q=' + encodeURIComponent(text)
 
   try {
     const { data } = await $fetch.get(url, {
