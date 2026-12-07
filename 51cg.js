@@ -81,6 +81,9 @@ const appConfig = {
     { name: '性爱技巧', ext: { id: '/category/zzs/' } },
     { name: '51原创短剧', ext: { id: '/category/51djc/' } },
     { name: '原创博主', ext: { id: '/category/yczq/' } },
+    // 热搜词做成分类：搜索一次给不完（电视搜热门词会超时空白），
+    // 做成分类后按列表翻页，往下翻能一直拉到站方最后一页。
+    { name: '足交', ext: { id: '/search/%E8%B6%B3%E4%BA%A4/' } },
   ],
 }
 
@@ -294,17 +297,22 @@ async function search(ext) {
   const page = ext.page || 1
 
   // 服务端聚合搜索（2026-12-04 电视实测）：XPTV 在搜索结果往下翻时
-  // 不给 search() 传 page，搜索只显示第 1 页。所以第 1 页调用内连续拉
-  // 后面几页一次返回；page>1 直接返回空。不设页数上限（2026-12-07
-  // 用户要求：有多少给多少），拉到站方没更多页为止（“没有找到”、
-  // 本页无新条目、取页出错都会停）。
+  // 不给 search() 传 page，搜索只显示第 1 页，往下翻也不会再调
+  // search() 要第 2 页——所以搜索没法像列表那样分批给，只能一次
+  // 返回。不设页数上限（2026-12-07 用户要求：有多少给多少），但按
+  // 时间截断：电视等不了太久，实测“足交”3453 条约 140 页、95 秒，
+  // 电视转很久后直接显示空白；25 秒内拉到多少就返回多少，小词本
+  // 来就几页不受影响，照样全量。
   // 无结果页显示“没有找到…相关的内容”、0 篇文章，parseCards 本来就
   // 返回空，再加文字判断提前停，避免把推荐内容误当结果。
   if (page > 1) return jsonify({ list: cards })
   const seen = {}
   const q = encodeURIComponent(text)
+  const T0 = Date.now()
+  const TIME_BUDGET_MS = 25000
 
   for (let p = 1; ; p++) {
+    if (Date.now() - T0 > TIME_BUDGET_MS) break
     let url = appConfig.site + '/search/' + q + '/'
     if (p > 1) url = appConfig.site + '/search/' + q + '/' + p + '/'
 
