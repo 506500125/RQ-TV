@@ -28,7 +28,8 @@
 //         冷门词页面显示“对不起，没有找到…”+ 推荐视频，解析前
 //         必须先拦下这句，否则会把推荐当成搜索结果。
 //         电视实测 XPTV 搜索下拉不传 page，所以 search() 内一次
-//         聚合拉 2 页（最多 48 条），page>1 直接返回空。
+//         聚合拉到没新条目为止（不设页数/条数上限，25 秒截断），
+//         page>1 直接返回空。
 //   详情：新视频 /comic/index/avdetail?video_key=<token>，老视频
 //         /comic/index/detail?video_key=<数字>，静态 HTML 里没有直链。
 //         播放走接口（详情页内嵌 dxPlayback 脚本实测，2026-12-07，
@@ -634,15 +635,19 @@ async function search(ext) {
   // 没有找到…”+ 推荐视频，用“为您推荐”这句拦下（不能用
   // “没有找到”：热门词页里也有隐藏的空状态模板含这句话），
   // 否则会把推荐当成搜索结果。
-  // 只聚 2 页：目标 48 条；封面现在只换地址、不在 JS 里解密，
-  // 换地址本身不耗时。只改搜索、不碰封面。
+  // 封面现在只换地址、不在 JS 里解密，换地址本身不耗时。
+  // 只改搜索、不碰封面。
+  // 不设页数/条数上限（2026-12-07 用户要求：有多少给多少），但按
+  // 时间截断：25 秒内拉到多少就返回多少，小词本来就几页不受影响，
+  // 照样全量；本页没加新条目就停，避免重复页死循环。
   if (page > 1) return jsonify({ list: cards })
-  const MAX_PAGES = 2
-  const TARGET = 48
   const seen = {}
+  const T0 = Date.now()
+  const TIME_BUDGET_MS = 25000
 
   try {
-    for (let p = 1; p <= MAX_PAGES && cards.length < TARGET; p++) {
+    for (let p = 1; ; p++) {
+      if (Date.now() - T0 > TIME_BUDGET_MS) break
       const url = appConfig.site + '/comic/index/search?keyword=' + encodeURIComponent(text) + (p > 1 ? '&page=' + p : '')
       // 第 1 页先看是不是“没有找到”：冷门词页面会显示
       // “下面是为您推荐的相关热门A片”+ 推荐视频，直接返回空，
@@ -661,18 +666,20 @@ async function search(ext) {
           if (!c.vod_id || seen[c.vod_id]) continue
           seen[c.vod_id] = true
           cards.push(c)
-          if (cards.length >= TARGET) break
         }
         continue
       }
       const pageCards = await fetchCards(url)
       if (!pageCards.length) break
+      let added = 0
       for (const c of pageCards) {
         if (!c.vod_id || seen[c.vod_id]) continue
         seen[c.vod_id] = true
+        added++
         cards.push(c)
-        if (cards.length >= TARGET) break
       }
+      // 本页一个新条目都没加（已到底或全是重复），不用再往后拉
+      if (added === 0) break
     }
     $print('搜索聚合到视频数量: ' + cards.length)
     // 封面走飞牛解密代理（同 getCards）

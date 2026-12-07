@@ -329,16 +329,19 @@ async function search(ext) {
   // 服务端聚合搜索（2026-12-04）：电视实测确认 XPTV 在搜索结果往下翻时
   // 不给 search() 传 page，搜索只显示第 1 页。所以第 1 页调用内连续拉
   // 后面几页，把条目堆在一起一次返回；page>1 直接返回空（第 1 页
-  // 已把聚合结果全给了，避免重复）。最多拉 15 页、拉到没有新条目
-  // 为止（2026-12-04 探测：搜“足”每页 20 条、0 重叠，5 页共 100 条，
-  // 三次总耗时 21.3/10.9/13.5 秒；站本身慢，约 40 秒预算；
+  // 已把聚合结果全给了，避免重复）。不设页数上限（2026-12-07 用户
+  // 要求：有多少给多少），拉到没有新条目为止，但按时间截断：25 秒
+  // 内拉到多少就返回多少（2026-12-04 探测：搜“足”每页 20 条、0 重叠，
+  // 5 页共 100 条，三次总耗时 21.3/10.9/13.5 秒；站本身慢，
   // 用户主要搜主播名、结果少，放宽没事）。
   // 免费判断复用 parseCards：按「下载」徽标过滤下载帖，只留视频帖。
   if (page > 1) return jsonify({ list: cards })
   const seen = {}
-  const MAX_PAGES = 15
+  const T0 = Date.now()
+  const TIME_BUDGET_MS = 25000
 
-  for (let p = 1; p <= MAX_PAGES; p++) {
+  for (let p = 1; ; p++) {
+    if (Date.now() - T0 > TIME_BUDGET_MS) break
     // 搜索翻页：/page/N/?s=<词>，实测第 2 页 20 条全新、0 重叠。
     let url = appConfig.site + '/?s=' + encodeURIComponent(text)
     if (p > 1) url = appConfig.site + '/page/' + p + '/?s=' + encodeURIComponent(text)

@@ -446,16 +446,19 @@ async function search(ext) {
   // 但电视是往下滑动自动加载、没有翻页功能，实测也不会给 search() 传
   // page，搜一次只给 24 条电视上就只显示 24 条。所以一次调用内连续拉
   // 后面几页 type=free 的结果堆在一起返回：一直拉到没有新条目为止，
-  // 最多拉 20 页防死循环（gusdk 免费 294 条约 13 页）；page>1 直接返回
-  // 空列表。参数顺序用站方规范形式 type 在前——
+  // 不设页数上限（2026-12-07 用户要求：有多少给多少），但按时间截断：
+  // 电视等不了太久，25 秒内拉到多少就返回多少（与 51cg.js 同款），
+  // 小词本来就几页不受影响，照样全量；page>1 直接返回空列表。参数顺序用站方规范形式 type 在前——
   // ?q=<词>&type=free 会 301 跳到 ?type=free&q=<词>，直接写规范形式
   // 少一次跳转。parseCards 里的付费过滤保留作兜底（双保险）。
   const page = ext.page || 1
   if (page > 1) return jsonify({ list: cards })
   const seen = {}
-  const MAX_PAGES = 20
+  const T0 = Date.now()
+  const TIME_BUDGET_MS = 25000
 
-  for (let p = 1; p <= MAX_PAGES; p++) {
+  for (let p = 1; ; p++) {
+    if (Date.now() - T0 > TIME_BUDGET_MS) break
     let url = appConfig.site + '/search?type=free&q=' + encodeURIComponent(text)
     if (p > 1) url += '&page=' + p
     try {
