@@ -8,7 +8,9 @@
 //         z-bg-loader-url 之间随机轮换，须按后缀 -bg-loader-url 通配取）、
 //         span[itemprop="name"]（作者）、time[datetime]（日期）、
 //         span[itemprop="commentCount"]（评论数）、.post-card-tag（标签）。
-//         列表无时长。广告是 <article class="ad-item">，按 itemtype
+//         列表无时长。封面：站方图片是 AES 加密的，vod_pic 走飞牛解密
+//         代理（PROXY 常量，192.168.9.99:3003），电视直接拿显示不出来。
+//         广告是 <article class="ad-item">，按 itemtype
 //         只取 BlogPosting 卡片即可跳过广告。
 //   分类：首页导航共 28 个，slug 是不透明缩写、全部从首页 HTML 实测抠出；
 //         每个分类第 1 页都是 25 篇（每日大赛 23 篇），无空分类。
@@ -40,6 +42,11 @@
 
 const cheerio = createCheerio()
 const UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1'
+
+// 封面解密代理（飞牛 192.168.9.99:3003）：站方图片是 AES 加密的，
+// 电视直接拿显示不出来，代理现取现解密后返回真图。
+// ⚠️ 代理还没部署到飞牛就不要推这个版本，封面会打不开。
+const PROXY = 'http://192.168.9.99:3003'
 
 const appConfig = {
   ver: 1,
@@ -108,6 +115,16 @@ function listPageUrl(id, page) {
   return appConfig.site + String(id).replace(/\/?$/, '/') + page + '/'
 }
 
+// 封面走解密代理：只包加密图床（ksfwni.cn / qnlycc.cn）的地址，
+// 其它地址保持原样；没封面的返回空。
+function proxyCover(url) {
+  if (!url) return ''
+  if (/^https?:\/\/([^/]*\.)?(ksfwni\.cn|qnlycc\.cn)\//i.test(url)) {
+    return PROXY + '/img?u=' + encodeURIComponent(url)
+  }
+  return url
+}
+
 // 卡片封面：.blog-background 的背景图地址，属性名在 x- 和 z- 前缀之间
 // 随机轮换（疑似反爬），所以按后缀 -bg-loader-url 通配取，不写死前缀；
 // 其次 style 里 background-image 的地址，再次 img 的 src/data-src
@@ -155,7 +172,7 @@ function parseCards($) {
     cards.push({
       vod_id: detailUrl,
       vod_name: decodeEntities(title),
-      vod_pic: cover,
+      vod_pic: proxyCover(cover),
       vod_remarks: date,
       ext: {
         url: detailUrl,
