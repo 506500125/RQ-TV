@@ -295,16 +295,16 @@ async function search(ext) {
 
   // 服务端聚合搜索（2026-12-04 电视实测）：XPTV 在搜索结果往下翻时
   // 不给 search() 传 page，搜索只显示第 1 页。所以第 1 页调用内连续拉
-  // 后面几页一次返回；page>1 直接返回空。最多拉 15 页（每页 25 条，
-  // 热门词如“明星”共 1234 条、50 页，15 页约 375 条已够用）。
+  // 后面几页一次返回；page>1 直接返回空。不设页数上限（2026-12-07
+  // 用户要求：有多少给多少），拉到站方没更多页为止（“没有找到”、
+  // 本页无新条目、取页出错都会停）。
   // 无结果页显示“没有找到…相关的内容”、0 篇文章，parseCards 本来就
   // 返回空，再加文字判断提前停，避免把推荐内容误当结果。
   if (page > 1) return jsonify({ list: cards })
   const seen = {}
-  const MAX_PAGES = 15
   const q = encodeURIComponent(text)
 
-  for (let p = 1; p <= MAX_PAGES; p++) {
+  for (let p = 1; ; p++) {
     let url = appConfig.site + '/search/' + q + '/'
     if (p > 1) url = appConfig.site + '/search/' + q + '/' + p + '/'
 
