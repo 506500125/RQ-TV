@@ -29,6 +29,12 @@
 //         "video":{"url":"https://hls.ksfwni.cn/videos5/<hash>/<hash>.m3u8
 //         ?auth_key=<时间戳>-...&v=3&time=0","type":"hls"}，
 //         另有一条 "video_h265" 备用线（fMP4 分段）。两篇文章规律相同。
+//         一篇文章里可能有 2 段视频（各有一对 video + video_h265，
+//         是两个不同的视频，不是同一视频的两条线）；也可能一篇是合集，
+//         正文里没有播放器，只有一排“xxx｜点击查看详情 →”的链接，
+//         每条链到一篇单独的视频文章。getTracks 负责拆：多视频拆成
+//         “视频 1/视频 2……”，合集拆成每条链接一个选项；单视频文章
+//         保持一个“播放”不变。
 //         auth_key 带时间戳、会过期，getPlayinfo 必须每次现取详情页、
 //         现提 m3u8，绝不能写死地址。m3u8 本身是真 #EXTM3U 播放列表，
 //         实测 200、时长与视频一致（138.5 秒 = 02:18）；
@@ -224,6 +230,55 @@ async function getCards(ext) {
 async function getTracks(ext) {
   ext = argsify(ext)
   const url = ext.url
+
+  try {
+    // 要知道一篇里有几个视频，必须先拉详情页：多视频文章、合集文章
+    // 都在这里拆成多个选项，单视频文章保持原样（一个“播放”）。
+    const html = await fetchHtml(url)
+    const videos = extractAllVideosFromDetail(html)
+    if (videos.length >= 2) {
+      return jsonify({
+        list: [
+          {
+            title: '视频',
+            tracks: videos.map((v, i) => ({
+              name: '视频 ' + (i + 1),
+              pan: '',
+              ext: {
+                url: url,
+                videoIndex: i,
+              },
+            })),
+          },
+        ],
+      })
+    }
+    if (videos.length === 0) {
+      const $ = cheerio.load(html)
+      const links = extractCollectionLinks($, url)
+      if (links.length > 0) {
+        return jsonify({
+          list: [
+            {
+              title: '合集',
+              tracks: links.map((l) => ({
+                name: l.title,
+                pan: '',
+                ext: {
+                  url: l.url,
+                  referer: appConfig.site + '/',
+                },
+              })),
+            },
+          ],
+        })
+      }
+    }
+  } catch (e) {
+    $print('getTracks 错误: ' + e)
+  }
+
+  // 单视频、无视频无合集、拉取失败：保持原样
   return jsonify({
     list: [
       {
@@ -257,6 +312,44 @@ function extractM3u8FromDetail(html) {
   return m ? m[1] : ''
 }
 
+// 一篇文章里有几个视频，就提几个主线 m3u8（按出现顺序）：
+// 每段视频各有一对 video（主线）+ video_h265（备用线），这里只取
+// 主线；备用线只在整页一个 video 都没有时才用（见上面那个函数）。
+function extractAllVideosFromDetail(html) {
+  if (!html || typeof html !== 'string') return []
+  const cleaned = html.replace(/\\\//g, '/')
+  const videos = []
+  const re = /"video"\s*:\s*\{\s*"url"\s*:\s*"([^"]+?\.m3u8[^"]*)"/g
+  let m
+  while ((m = re.exec(cleaned)) !== null) {
+    if (m[1]) videos.push(m[1])
+  }
+  return videos
+}
+
+// 合集文章：正文里没有播放器，只有一排“xxx｜点击查看详情 →”的链接，
+// 每条链到一篇单独的视频文章。只认这种链接：正文里的、带
+// “点击查看详情”字样的、指向 /archives/ 的，广告、相关文章、
+// 上一篇/下一篇都不带这几个字，不会被误收。
+function extractCollectionLinks($, selfUrl) {
+  const links = []
+  const seen = {}
+  $('.post-content a[href*="/archives/"]').each((_, el) => {
+    const a = $(el)
+    const text = String(a.text() || '').trim()
+    if (text.indexOf('点击查看详情') === -1) return
+    const href = String(a.attr('href') || '').trim()
+    if (!href) return
+    const url = normalizeUrl(href)
+    if (!url || url === selfUrl || seen[url]) return
+    seen[url] = true
+    let title = text.replace(/｜点击查看详情.*$/, '').trim()
+    if (!title) title = url
+    links.push({ url: url, title: title })
+  })
+  return links
+}
+
 async function getPlayinfo(ext) {
   ext = argsify(ext)
   let targetUrl = ext.url
@@ -268,7 +361,14 @@ async function getPlayinfo(ext) {
     } else if (targetUrl) {
       // 现取详情页、现提 m3u8：auth_key 带时间戳、会过期，不能写死
       const html = await fetchHtml(targetUrl)
-      finalMediaUrl = extractM3u8FromDetail(html)
+      const videos = extractAllVideosFromDetail(html)
+      const idx = ext.videoIndex || 0
+      if (videos.length > idx) {
+        // 多视频文章：按点开的那个选项（视频 1/视频 2……）取对应那条
+        finalMediaUrl = videos[idx]
+      } else {
+        finalMediaUrl = extractM3u8FromDetail(html)
+      }
     }
 
     if (finalMediaUrl) {
