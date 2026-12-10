@@ -11,9 +11,15 @@
 //         参数被忽略、顺序与最新完全相同，所以加不了最热。
 //   搜索：/search?q=<关键词>，同一套卡片。
 //   详情：/video/<slug>，播放器是
-//         <iframe src="/api/video-player?url=<编码的 playerrecord 地址>">，
-//         取该地址返回的 HTML 里有直链 master.m3u8（so279tk.cc，
-//         实测 200、真 #EXTM3U 清单）。每次点播现取现解。
+//         <iframe src="/api/video-player?url=<编码的 playerrecord 地址>">。
+//         2026-12-10 故障：/api/video-player 返回 200 但正文不再含 m3u8，
+//         页面里写死 "StreamOrigin API returned HTTP 404"（站方服务端
+//         解析挂了，fresh=1 也一样），老正则提不到直链；旧 m3u8 宿主
+//         so279tk.cc 根域名也已不通。真正能走通的是播放页自己的客户端
+//         流程：直取 video.playerrecord.cfd/e/<code> 拿到 ad 令牌，再带
+//         ad+ref 取一遍，读 <script id="so-play"> 里 data.hls（带签名的
+//         master.m3u8，在 o11/t3.so279tk.cc 上，实测 200、真 #EXTM3U）。
+//         getPlayinfo 先走老路，提不到再走这条兜底。
 //
 // 依赖：运行环境提供的 createCheerio()、$fetch、jsonify、argsify、$print。
 
@@ -197,6 +203,63 @@ function extractM3u8(html) {
   return m ? m[0] : ''
 }
 
+// StreamOrigin 播放页 ad 令牌："ad":"<base64>.<sig>"
+function extractAdToken(html) {
+  if (!html || typeof html !== 'string') return ''
+  const m = html.match(/"ad"\s*:\s*"([^"]+)"/)
+  return m ? m[1] : ''
+}
+
+// 播放页 <script id="so-play">{"data": {...hls/mp4...}}</script>
+function extractSoPlay(html) {
+  if (!html || typeof html !== 'string') return null
+  const m = html.match(/<script[^>]*id=["']so-play["'][^>]*>([\s\S]*?)<\/script>/i)
+  if (!m) return null
+  try {
+    const obj = JSON.parse(m[1])
+    return (obj && obj.data) ? obj.data : obj
+  } catch (e) {
+    return null
+  }
+}
+
+// 播放页客户端解析流程（2026-12-10 实测）：直取 embed 页拿 ad 令牌，
+// 再带 ad+ref 取一遍，读 #so-play 里 data.hls（带签名 master.m3u8）。
+async function resolveStreamOrigin(embedUrl, referer) {
+  try {
+    const { data } = await $fetch.get(embedUrl, {
+      headers: {
+        'User-Agent': UA,
+        'Referer': referer,
+      },
+    })
+    const html = typeof data === 'string' ? data : JSON.stringify(data || '')
+    let found = extractM3u8(html)
+    if (found) return found
+    const so = extractSoPlay(html)
+    if (so && (so.hls || so.mp4)) return so.hls || so.mp4
+    const ad = extractAdToken(html)
+    if (!ad) return ''
+    const sep = embedUrl.indexOf('?') !== -1 ? '&' : '?'
+    const url2 = embedUrl + sep + 'ad=' + encodeURIComponent(ad) + '&ref=' + encodeURIComponent(referer)
+    const res2 = await $fetch.get(url2, {
+      headers: {
+        'User-Agent': UA,
+        'Referer': referer,
+      },
+    })
+    const html2 = typeof res2.data === 'string' ? res2.data : JSON.stringify(res2.data || '')
+    found = extractM3u8(html2)
+    if (found) return found
+    const so2 = extractSoPlay(html2)
+    if (so2 && (so2.hls || so2.mp4)) return so2.hls || so2.mp4
+    return ''
+  } catch (e) {
+    $print('resolveStreamOrigin 错误: ' + e)
+    return ''
+  }
+}
+
 async function getPlayinfo(ext) {
   ext = argsify(ext)
   let targetUrl = ext.url
@@ -235,6 +298,25 @@ async function getPlayinfo(ext) {
       })
       const html = typeof data === 'string' ? data : JSON.stringify(data || '')
       finalMediaUrl = extractM3u8(html)
+      // 老路提不到直链（2026-12-10 起 /api/video-player 正文不再含
+      // m3u8）：从 video-player?url= 参数里解出 StreamOrigin embed
+      // 地址，走播放页 ad 令牌解析流程兜底。
+      if (!finalMediaUrl) {
+        let embedUrl = ''
+        const qm = playerUrl.match(/[?&]url=([^&]+)/)
+        if (qm) {
+          try { embedUrl = decodeURIComponent(qm[1]) } catch (e) { embedUrl = qm[1] }
+        } else if (playerUrl.indexOf('playerrecord') !== -1 || playerUrl.indexOf('streamorigin') !== -1) {
+          embedUrl = playerUrl
+        } else if (targetUrl.indexOf('playerrecord') !== -1 || targetUrl.indexOf('streamorigin') !== -1) {
+          embedUrl = targetUrl
+        }
+        if (embedUrl) {
+          $print('老路提不到直链，走 StreamOrigin 兜底: ' + embedUrl)
+          finalMediaUrl = await resolveStreamOrigin(embedUrl, referer)
+          if (finalMediaUrl) playReferer = embedUrl
+        }
+      }
     }
 
     if (finalMediaUrl) {
