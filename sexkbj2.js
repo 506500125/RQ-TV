@@ -322,11 +322,17 @@ async function getCards(ext) {
         if (!isPremiumTab && isPremiumItem(href)) return
         if (seen[href]) return
         seen[href] = true
+        // 上传日期：详情页地址里的 /YYYY/MM/DD/（WordPress 发帖日期，
+        // 就是传到站上的时间；标题末尾的日期是原视频自己的日期）
+        let date = ''
+        const dm = href.match(/\/(\d{4})\/(\d{2})\/(\d{2})\//)
+        if (dm) date = dm[1] + '-' + dm[2] + '-' + dm[3]
+        const remarks = [date, duration].filter(Boolean).join(' · ')
         cards.push({
           vod_id: href,
           vod_name: title.trim(),
           vod_pic: cover,
-          vod_remarks: duration,
+          vod_remarks: remarks,
           ext: {
             url: href,
           },
@@ -542,11 +548,16 @@ async function search(ext) {
           if (seen[href]) return
           seen[href] = true
           added++
+          // 上传日期：详情页地址里的 /YYYY/MM/DD/（同上）
+          let date = ''
+          const dm = href.match(/\/(\d{4})\/(\d{2})\/(\d{2})\//)
+          if (dm) date = dm[1] + '-' + dm[2] + '-' + dm[3]
+          const remarks = [date, duration].filter(Boolean).join(' · ')
           cards.push({
             vod_id: href,
             vod_name: title.trim(),
             vod_pic: cover,
-            vod_remarks: duration,
+            vod_remarks: remarks,
             ext: {
               url: href,
             },

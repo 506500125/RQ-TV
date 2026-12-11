@@ -158,6 +158,30 @@ function buildCoverMap(html) {
   return map
 }
 
+// 从列表/搜索页的服务端数据（RSC payload）里按 slug 建发布日期表。
+// 视频对象里 releasedAt 是 Date 引用（releasedAt:$R[20]），真实
+// 日期在 payload 另一处：$R[20]=new Date("2026-12-10T...")。
+// 两步拼起来：先按 slug 锚定取引用号，再按引用号取日期。
+// 锚定时不能跨进下一个 slug 对象，否则会把别人的日期安到这条上。
+// 返回 { slug: 'YYYY-MM-DD' }；拿不到时返回空表，调用方只显示时长。
+function buildDateMap(html) {
+  var map = {}
+  if (!html) return map
+  var defs = {}
+  var reDef = /\$R\[(\d+)\]=new Date\("([^"]+)"\)/g
+  var d
+  while ((d = reDef.exec(html)) !== null) {
+    defs[d[1]] = String(d[2] || '').slice(0, 10)
+  }
+  var re = /slug:"([A-Za-z0-9\-_]+)"((?:(?!slug:")[\s\S]){0,1500})?releasedAt:\$R\[(\d+)\]/g
+  var m
+  while ((m = re.exec(html)) !== null) {
+    var date = defs[m[3]] || ''
+    if (date) map[m[1]] = date
+  }
+  return map
+}
+
 // 封面优先级：img 的真实 src（非占位图）> RSC 的 coverUrl >
 // srcSet 第一项 > data-src；占位图（data: 或含 placeholder）不算。
 function pickCardCover(img, rscCover) {
@@ -174,7 +198,7 @@ function pickCardCover(img, rscCover) {
   return ''
 }
 
-function parseCards($, costMap, coverMap) {
+function parseCards($, costMap, coverMap, dateMap) {
   const cards = []
   const seen = {}
   $('a[href^="/videos/"]').each((_, el) => {
@@ -198,11 +222,13 @@ function parseCards($, costMap, coverMap) {
       if (/^\d{1,2}:\d{2}(:\d{2})?$/.test(t)) duration = t
     })
     const detailUrl = normalizeUrl(href)
+    const date = (dateMap && dateMap[slug]) || ''
+    const remarks = [date, duration].filter(Boolean).join(' · ')
     cards.push({
       vod_id: detailUrl,
       vod_name: title,
       vod_pic: cover,
-      vod_remarks: duration,
+      vod_remarks: remarks,
       ext: {
         url: detailUrl,
       },
@@ -231,7 +257,7 @@ async function getCards(ext) {
     })
     const html = typeof data === 'string' ? data : JSON.stringify(data || '')
     const $ = cheerio.load(html)
-    cards = parseCards($, buildCostMap(html), buildCoverMap(html))
+    cards = parseCards($, buildCostMap(html), buildCoverMap(html), buildDateMap(html))
     $print('抓到视频数量: ' + cards.length)
   } catch (e) {
     $print('getCards 错误: ' + e)
@@ -471,7 +497,7 @@ async function search(ext) {
       })
       const html = typeof data === 'string' ? data : JSON.stringify(data || '')
       const $ = cheerio.load(html)
-      const got = parseCards($, buildCostMap(html), buildCoverMap(html))
+      const got = parseCards($, buildCostMap(html), buildCoverMap(html), buildDateMap(html))
       let added = 0
       got.forEach((c) => {
         if (!seen[c.vod_id]) { seen[c.vod_id] = true; cards.push(c); added++ }

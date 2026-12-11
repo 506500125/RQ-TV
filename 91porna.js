@@ -369,16 +369,17 @@ function parseCards($, html) {
     if (!byKey[key]) { byKey[key] = {}; order.push(key) }
   }
 
-  function pushCard(key, title, pic, duration, detailUrl) {
+  function pushCard(key, title, pic, duration, detailUrl, date) {
     if (!key || seen[key]) return
     if (!title) return
     seen[key] = true
     if (!detailUrl) return
+    const remarks = [date || '', duration || ''].filter(Boolean).join(' · ')
     cards.push({
       vod_id: detailUrl,
       vod_name: title,
       vod_pic: pic || '',
-      vod_remarks: duration || '',
+      vod_remarks: remarks,
       ext: { url: detailUrl },
     })
   }
@@ -402,6 +403,8 @@ function parseCards($, html) {
         byKey[km[1]].title = String(it.name || '').trim()
         byKey[km[1]].pic = pic
         byKey[km[1]].detailUrl = normalizeUrl(url)
+        // 上传日期：JSON-LD 的 datePublished（传到站上的时间）
+        if (it.datePublished) byKey[km[1]].date = String(it.datePublished).slice(0, 10)
       }
     }
   } catch (e) { /* JSON-LD 解析失败就走 DOM */ }
@@ -440,7 +443,7 @@ function parseCards($, html) {
   // JSON-LD 有但 DOM 没扫到的卡片也保留（封面用 JSON-LD 的无签名地址）
   for (const key of order) {
     const c = byKey[key]
-    pushCard(key, c.title, c.pic, c.duration || '', c.detailUrl || '')
+    pushCard(key, c.title, c.pic, c.duration || '', c.detailUrl || '', c.date || '')
   }
   return cards
 }

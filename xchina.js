@@ -164,11 +164,18 @@ function parseCards($) {
     let duration = ''
     const dm = a.text().match(/(\d{1,3}:\d{2}(?::\d{2})?)/)
     if (dm) duration = dm[1]
+    // 发布日期：标题下方元信息行右侧（站方结构注释有载）。卡片文本里
+    // 只有这一处是完整年月日格式，标题/番号/时长都不会误匹配；
+    // 拿不到时只显示时长，不硬编日期
+    let date = ''
+    const dtm = a.text().match(/(\d{4})[-/](\d{1,2})[-/](\d{1,2})/) || a.text().match(/(\d{4})年(\d{1,2})月(\d{1,2})日/)
+    if (dtm) date = dtm[1] + '-' + String(dtm[2]).padStart(2, '0') + '-' + String(dtm[3]).padStart(2, '0')
+    const remarks = [date, duration].filter(Boolean).join(' · ')
     cards.push({
       vod_id: detailUrl,
       vod_name: title,
       vod_pic: normalizeUrl(src),
-      vod_remarks: duration,
+      vod_remarks: remarks,
       ext: {
         url: detailUrl,
       },

@@ -77,6 +77,13 @@ function parseCards($) {
 
     if (href && title) {
       href = normalizeUrl(href, appConfig.site)
+      // 上传日期：取详情页地址里的 /YYYY/MM/DD/（WordPress 发帖日期，
+      // 就是传到站上的时间；标题末尾的 YYYYMMDD 是原视频自己的日期，
+      // 两者不一样，不能拿标题日期当上传日期）
+      let uploadDate = ''
+      const dm = href.match(/\/(\d{4})\/(\d{2})\/(\d{2})\//)
+      if (dm) uploadDate = dm[1] + '-' + dm[2] + '-' + dm[3]
+      const remarks = [uploadDate, duration].filter(Boolean).join(' · ')
       // 站内每页有 6 条重复卡片（同一视频出现两次），seen 去重
       if (seen[href]) return
       seen[href] = true
@@ -85,7 +92,7 @@ function parseCards($) {
         vod_id: href,
         vod_name: title.trim(),
         vod_pic: cover,
-        vod_remarks: duration,
+        vod_remarks: remarks,
         ext: { url: href },
       })
     }

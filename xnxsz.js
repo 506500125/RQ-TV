@@ -141,13 +141,16 @@ function parseCards($) {
     // （网盘/图集），不是视频、播不了。无徽标的保留（详情页再推导）。
     const badge = item.find('.post-pay-type b').first().text().trim()
     if (badge === '下载') return
-    // 备注：分类标签（如 在线播放），无时长徽标
+    // 备注：上传日期 + 分类标签；卡片没有时长徽标
+    // 上传日期：列表项里 <time datetime="2026-12-11 05:41:39"> 的发帖时间
+    const date = String(item.find('time[datetime]').first().attr('datetime') || '').slice(0, 10)
     const cat = item.find('.post-list-cat a').first().text().trim()
+    const remarks = [date, cat].filter(Boolean).join(' · ')
     cards.push({
       vod_id: detailUrl,
       vod_name: title,
       vod_pic: cover,
-      vod_remarks: cat || '',
+      vod_remarks: remarks,
       ext: {
         url: detailUrl,
         pic: cover,

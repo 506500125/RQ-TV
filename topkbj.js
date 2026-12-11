@@ -99,12 +99,19 @@ function parseCards($) {
       const t = $(dv).text().trim()
       if (/^\d{1,2}:\d{2}(:\d{2})?$/.test(t)) duration = t
     })
+    // 上传日期：卡片底部 text-gray-500 的 span（如 2026-12-08），
+    // 是传到站上的时间；标题末尾的日期（如 2026-12-01）是原视频
+    // 自己的日期，两者不一样，不能拿标题日期当上传日期
+    let date = ''
+    const dateText = a.find('span.text-gray-500').first().text().trim()
+    if (/^\d{4}-\d{2}-\d{2}$/.test(dateText)) date = dateText
+    const remarks = [date, duration].filter(Boolean).join(' · ')
     const detailUrl = normalizeUrl(href)
     cards.push({
       vod_id: detailUrl,
       vod_name: title,
       vod_pic: normalizeUrl(img.attr('src') || ''),
-      vod_remarks: duration,
+      vod_remarks: remarks,
       ext: {
         url: detailUrl,
       },
