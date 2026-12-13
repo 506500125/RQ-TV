@@ -4,6 +4,9 @@
 //   列表：/videos?page=N，卡片 <a href="/videos/<slug>">，内含 img（封面）、
 //         <h2> 标题、时长 <span class="absolute right-2 bottom-2">、观看数。
 //         分类：/videos?duration=long|medium|short（按时长），默认最新。
+//         2026-12-13：最新/最热/时长分类必须带 type=free——不带时最新
+//         第1页24条全收费、长视频24条全收费，过滤后列表为空；带上后
+//         每页24条全免费（标签分类与搜索原本已带）。
 //         内容标签：/videos?tag=<slug>&type=free（站方 /tags 页，4022 个标签，
 //         按占比排前列：Cosplay、Cleavage、Large Breasts、Skirt、
 //         Underwear、Ass 等；2026-12-04 实测：不加 type=free 时每页 24 条
@@ -43,31 +46,31 @@ const appConfig = {
     {
       name: '最新',
       ext: {
-        id: '/videos',
+        id: '/videos?type=free',
       },
     },
     {
       name: '最热',
       ext: {
-        id: '/videos?sort=trending',
+        id: '/videos?sort=trending&type=free',
       },
     },
     {
       name: '长视频',
       ext: {
-        id: '/videos?duration=long',
+        id: '/videos?duration=long&type=free',
       },
     },
     {
       name: '中等',
       ext: {
-        id: '/videos?duration=medium',
+        id: '/videos?duration=medium&type=free',
       },
     },
     {
       name: '短视频',
       ext: {
-        id: '/videos?duration=short',
+        id: '/videos?duration=short&type=free',
       },
     },
     {
