@@ -156,50 +156,28 @@ async function getCards(ext) {
   let cards = []
   const page = ext.page || 1
 
-  // 内容标签分类走 HTML 列表页（2026-12-04）：/api/videos 不认 tag 参数，
-  // /videos?tag=<slug> 是站方标签页，每页 24 条；加 &type=free 后 24 条
-  // 全免费，代码付费过滤作兜底（与搜索同款双保险）。标签取自站方 /tags
-  // 页（与 SKBJ 同款 5 个：Cosplay、低胸、巨乳、短裙、内衣）。
-  if (ext.tag) {
-    let url = appConfig.site + '/videos?tag=' + encodeURIComponent(ext.tag) + '&type=free'
-    if (page > 1) url += '&page=' + page
-    try {
-      const { data } = await $fetch.get(url, {
-        headers: {
-          'User-Agent': UA,
-          'Referer': appConfig.site + '/',
-          'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-          'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
-        },
-      })
-      const html = typeof data === 'string' ? data : JSON.stringify(data || '')
-      const $ = cheerio.load(html)
-      cards = parseSearchCards($, buildSearchCostMap(html), buildSearchCoverMap(html), buildSearchDateMap(html))
-      $print('抓到视频数量: ' + cards.length)
-    } catch (e) {
-      $print('getCards 错误: ' + e)
-    }
-    return jsonify({
-      list: cards,
-    })
-  }
-
-  const sort = ext.sort || 'newest'
-  const url = appConfig.site + '/api/videos?sort=' + encodeURIComponent(sort) + '&limit=48&page=' + page
+  // 全部走 HTML 列表页 + type=free（2026-12-16 改，与 sexkbj.js
+  // 同款）：标签 /videos?tag=<slug>&type=free；最新 /videos?type=free；
+  // 最热 /videos?type=free&sort=trending。原列表 API /api/videos
+  // 不认 type，48 条里免费只剩 0-5 条（2026-12-16 自检最新第 2 页
+  // 0 条），HTML 页 type=free 每页 24 条全免费，付费过滤兜底。
+  let url = appConfig.site + '/videos?type=free'
+  if (ext.tag) url += '&tag=' + encodeURIComponent(ext.tag)
+  else if (ext.sort === 'trending') url += '&sort=trending'
+  if (page > 1) url += '&page=' + page
 
   try {
     const { data } = await $fetch.get(url, {
       headers: {
         'User-Agent': UA,
         'Referer': appConfig.site + '/',
-        'Accept': 'application/json, */*',
+        'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+        'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
       },
     })
-    const json = parseJson(data)
-    const videos = (json && json.videos) || []
-    videos.forEach((v) => {
-      if (v && v.slug && isFree(v)) cards.push(mapVideo(v))
-    })
+    const html = typeof data === 'string' ? data : JSON.stringify(data || '')
+    const $ = cheerio.load(html)
+    cards = parseSearchCards($, buildSearchCostMap(html), buildSearchCoverMap(html), buildSearchDateMap(html))
     $print('抓到视频数量: ' + cards.length)
   } catch (e) {
     $print('getCards 错误: ' + e)

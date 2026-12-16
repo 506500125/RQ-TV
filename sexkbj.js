@@ -7,7 +7,12 @@
 //     返回 {videos:[{id,slug,title,thumbnailUrl,coverUrl,durationSeconds,views,
 //     creditCost,isPremium,actorName,...}], page}
 //     sort 只接受 newest / trending；offset 参数无效，用 page 翻页。
-//   搜索 API：GET /api/search?q=<关键词> 返回 {results:[同上结构]}
+//   搜索：网页版搜索页 /search?q=<关键词>&type=free（与 koreanbj.tv
+//     同款，2026-12-16 改）。不要用搜索 API /api/search：硬上限 12 条
+//     且不认 page，2026-12-16 实测搜 BJ 的 12 条里 11 条
+//     creditCost:0,isPremium:true、1 条收费，免费过滤后 0 条，
+//     搜索直接变空。搜索页 type=free 每页 24 条全免费，卡片结构与
+//     标签页相同，复用 parseTagCards，25 秒聚合返回。
 //   详情页：https://sexkbj.tv/videos/<slug>（服务端渲染），免费视频在页面里有
 //     videoUrl:"https://store*.gofile.io/download/direct/<id>/<file>.mp4"
 //     和 <video src="同地址">；收费视频 videoUrl:null 且无 <video> 标签，
@@ -254,50 +259,29 @@ async function getCards(ext) {
   let cards = []
   const page = ext.page || 1
 
-  // 内容标签分类走 HTML 列表页（2026-12-04）：/api/videos 不认 tag 参数，
-  // /videos?tag=<slug> 是站方标签页，每页 24 条；加 &type=free 后 24 条
-  // 全免费，代码付费过滤作兜底。标签取自站方 /tags 页（与 SKBJ 同款
-  // 5 个：Cosplay、低胸、巨乳、短裙、内衣）。
-  if (ext.tag) {
-    let url = appConfig.site + '/videos?tag=' + encodeURIComponent(ext.tag) + '&type=free'
-    if (page > 1) url += '&page=' + page
-    try {
-      const { data } = await $fetch.get(url, {
-        headers: {
-          'User-Agent': UA,
-          'Referer': appConfig.site + '/',
-          'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-          'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
-        },
-      })
-      const html = typeof data === 'string' ? data : JSON.stringify(data || '')
-      const $ = cheerio.load(html)
-      cards = parseTagCards($, buildCostMap(html), buildCoverMap(html), buildDateMap(html))
-      $print('抓到视频数量: ' + cards.length)
-    } catch (e) {
-      $print('getCards 错误: ' + e)
-    }
-    return jsonify({
-      list: cards,
-    })
-  }
-
-  const sort = ext.sort || 'newest'
-  const url = appConfig.site + '/api/videos?sort=' + encodeURIComponent(sort) + '&limit=24&page=' + page
+  // 全部走 HTML 列表页 + type=free（2026-12-16 改）：
+  // 标签分类 /videos?tag=<slug>&type=free；最新 /videos?type=free；
+  // 最热 /videos?type=free&sort=trending。原列表 API /api/videos
+  // 不认 type，48 条里免费只剩 0-14 条（最新第 2 页实测 0 条），
+  // 列表又薄又会翻到空页；HTML 页 type=free 每页 24 条全免费
+  // （实测 creditCost:0,isPremium:!1 共 24 条），代码付费过滤兜底。
+  let url = appConfig.site + '/videos?type=free'
+  if (ext.tag) url += '&tag=' + encodeURIComponent(ext.tag)
+  else if (ext.sort === 'trending') url += '&sort=trending'
+  if (page > 1) url += '&page=' + page
 
   try {
     const { data } = await $fetch.get(url, {
       headers: {
         'User-Agent': UA,
         'Referer': appConfig.site + '/',
-        'Accept': 'application/json, */*',
+        'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+        'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
       },
     })
-    const json = parseJson(data)
-    const videos = (json && json.videos) || []
-    videos.forEach((v) => {
-      if (v && v.slug && isFree(v)) cards.push(mapVideo(v))
-    })
+    const html = typeof data === 'string' ? data : JSON.stringify(data || '')
+    const $ = cheerio.load(html)
+    cards = parseTagCards($, buildCostMap(html), buildCoverMap(html), buildDateMap(html))
     $print('抓到视频数量: ' + cards.length)
   } catch (e) {
     $print('getCards 错误: ' + e)
@@ -506,30 +490,49 @@ async function search(ext) {
   const text = ext.text || ''
   if (!text) return jsonify({ list: cards })
 
-  // 搜索 API 不支持翻页：与 koreanbj.tv 同款 API，实测 &page=2 返回与第 1 页完全相同的 12 条。
-  // 第 2 页起直接返回空列表，避免电视上往下翻出现重复内容。
+  // 搜索改走网页版搜索页 /search?q=<词>&type=free（2026-12-16，
+  // 与 koreanbj.js 同款）：搜索 API /api/search 硬上限 12 条且不认
+  // page，实测搜 BJ 的 12 条里 11 条是 creditCost:0,isPremium:true
+  // 的会员视频、1 条收费，免费过滤后剩 0 条，搜索直接变空。
+  // 搜索页 type=free 每页 24 条全免费（实测 creditCost:0,
+  // isPremium:!1 共 24 条），卡片与标签页同结构，复用 parseTagCards，
+  // RSC 付费过滤作兜底。电视不传 page，一次调用内 25 秒聚合，
+  // page>1 返回空。page=1 不带 page 参数（带了会 307 跳规范地址）。
   const page = ext.page || 1
   if (page > 1) return jsonify({ list: cards })
+  const seen = {}
+  const T0 = Date.now()
+  const TIME_BUDGET_MS = 25000
 
-  const url = appConfig.site + '/api/search?q=' + encodeURIComponent(text)
-
-  try {
-    const { data } = await $fetch.get(url, {
-      headers: {
-        'User-Agent': UA,
-        'Referer': appConfig.site + '/',
-        'Accept': 'application/json, */*',
-      },
-    })
-    const json = parseJson(data)
-    const results = (json && json.results) || []
-    results.forEach((v) => {
-      if (v && v.slug && isFree(v)) cards.push(mapVideo(v))
-    })
-  } catch (e) {
-    $print('search 错误: ' + e)
+  for (let p = 1; ; p++) {
+    if (Date.now() - T0 > TIME_BUDGET_MS) break
+    let url = appConfig.site + '/search?q=' + encodeURIComponent(text) + '&type=free'
+    if (p > 1) url += '&page=' + p
+    try {
+      const { data } = await $fetch.get(url, {
+        headers: {
+          'User-Agent': UA,
+          'Referer': appConfig.site + '/',
+          'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+          'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
+        },
+      })
+      const html = typeof data === 'string' ? data : JSON.stringify(data || '')
+      const $ = cheerio.load(html)
+      const got = parseTagCards($, buildCostMap(html), buildCoverMap(html), buildDateMap(html))
+      let added = 0
+      got.forEach((c) => {
+        if (!seen[c.vod_id]) { seen[c.vod_id] = true; cards.push(c); added++ }
+      })
+      $print('搜索第 ' + p + ' 页: ' + got.length + ' 条，新增 ' + added + ' 条')
+      if (added === 0) break
+    } catch (e) {
+      $print('search 第 ' + p + ' 页错误: ' + e)
+      break
+    }
   }
 
+  $print('搜索到视频数量: ' + cards.length)
   return jsonify({
     list: cards,
   })

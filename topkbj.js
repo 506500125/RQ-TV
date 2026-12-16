@@ -174,6 +174,27 @@ async function getTracks(ext) {
       const firstSrc = $('iframe').first().attr('src') || ''
       if (firstSrc) playerUrl = normalizeUrl(firstSrc, url)
     }
+    // 2026-12-16 改版：详情页 RSC 嵌多段 videoUrl（playerrecord，
+    // 每段约 1 小时，长视频十几段）。拆成多个选项逐段播，
+    // 不拆只能播第一段。按出现顺序去重（contentUrl 会重复第一段）。
+    const segRe = /videoUrl\\?":\\?"(https?:\/\/[^"\\]*playerrecord[^"\\]*)\\?"/g
+    const segs = []
+    const seenSeg = {}
+    let sm
+    while ((sm = segRe.exec(html)) !== null) {
+      if (sm[1] && !seenSeg[sm[1]]) { seenSeg[sm[1]] = true; segs.push(sm[1]) }
+    }
+    if (segs.length > 1) {
+      segs.forEach((seg, i) => {
+        tracks.push({
+          name: '第' + (i + 1) + '段',
+          pan: '',
+          ext: { url: seg, referer: url },
+        })
+      })
+      return jsonify({ list: [{ title: '在线播放', tracks: tracks }] })
+    }
+    if (segs.length === 1 && !playerUrl) playerUrl = segs[0]
     tracks.push({
       name: '播放',
       pan: '',
@@ -295,6 +316,15 @@ async function getPlayinfo(ext) {
           if (src.indexOf('video-player?url=') !== -1) found = normalizeUrl(src, targetUrl)
         })
         if (found) playerUrl = found
+        // 2026-12-16 站方改版：详情页不再有 video-player iframe，
+        // RSC 数据里直接嵌多段 videoUrl:"https://video.playerrecord
+        // .cfd/e/<code>"（每段约 1 小时）。取第一段当 embed 地址，
+        // 后面走 StreamOrigin ad 令牌解析。注意只能播第一段，
+        // 多段合并待后续（getTracks 拆分）。
+        if (!found) {
+          const vm = html.match(/videoUrl\\?":\\?"(https?:\/\/[^"\\]*playerrecord[^"\\]*)\\?"/)
+          if (vm && vm[1]) playerUrl = vm[1]
+        }
       }
       playReferer = playerUrl
       const { data } = await $fetch.get(playerUrl, {
