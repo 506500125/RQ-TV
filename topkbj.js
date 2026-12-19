@@ -20,6 +20,14 @@
 //         ad+ref 取一遍，读 <script id="so-play"> 里 data.hls（带签名的
 //         master.m3u8，在 o11/t3.so279tk.cc 上，实测 200、真 #EXTM3U）。
 //         getPlayinfo 先走老路，提不到再走这条兜底。
+//   2026-12-19 故障：播放全灭。实测播放页第一遍 #so-play 的
+//         data.hls/mp4 为空字符串，同时给 data.ad（adgate 令牌）和
+//         新增的 data.view（view 令牌）；只带 ad+ref 再取返回
+//         {"error":"The player has not checked in yet, please try
+//         again"}。站方客户端 JS 的兜底是把 view 也带上再取一遍，
+//         实测 ad+view（带不带 ref 都行）即返回 data.hls 带签名
+//         master.m3u8（o17.so279tk.cc，仍是 so279tk.cc 子域）。
+//         所以兜底请求必须 ad+view 一起带，缺 view 必失败。
 //
 // 依赖：运行环境提供的 createCheerio()、$fetch、jsonify、argsify、$print。
 
@@ -251,8 +259,12 @@ function extractSoPlay(html) {
   }
 }
 
-// 播放页客户端解析流程（2026-12-10 实测）：直取 embed 页拿 ad 令牌，
-// 再带 ad+ref 取一遍，读 #so-play 里 data.hls（带签名 master.m3u8）。
+// 播放页客户端解析流程（2026-12-10 实测，2026-12-19 更新）：直取
+// embed 页拿 ad 令牌，再带 ad+ref 取一遍，读 #so-play 里 data.hls
+// （带签名 master.m3u8）。2026-12-19 起只带 ad 会返回
+// "The player has not checked in yet"，必须把第一遍 #so-play 里的
+// data.view 令牌也一起带上（ad+view+ref）才返回 hls；rn/fb 若
+// 第一遍给了也照站方客户端的做法一并带上。
 async function resolveStreamOrigin(embedUrl, referer) {
   try {
     const { data } = await $fetch.get(embedUrl, {
@@ -266,10 +278,13 @@ async function resolveStreamOrigin(embedUrl, referer) {
     if (found) return found
     const so = extractSoPlay(html)
     if (so && (so.hls || so.mp4)) return so.hls || so.mp4
-    const ad = extractAdToken(html)
+    const ad = (so && so.ad) || extractAdToken(html)
     if (!ad) return ''
     const sep = embedUrl.indexOf('?') !== -1 ? '&' : '?'
-    const url2 = embedUrl + sep + 'ad=' + encodeURIComponent(ad) + '&ref=' + encodeURIComponent(referer)
+    let url2 = embedUrl + sep + 'ad=' + encodeURIComponent(ad) + '&ref=' + encodeURIComponent(referer)
+    if (so && so.view) url2 += '&view=' + encodeURIComponent(so.view)
+    if (so && so.rn) url2 += '&rn=' + encodeURIComponent(so.rn)
+    if (so && so.fb) url2 += '&fb=' + encodeURIComponent(so.fb)
     const res2 = await $fetch.get(url2, {
       headers: {
         'User-Agent': UA,
