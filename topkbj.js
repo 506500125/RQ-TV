@@ -28,6 +28,13 @@
 //         实测 ad+view（带不带 ref 都行）即返回 data.hls 带签名
 //         master.m3u8（o17.so279tk.cc，仍是 so279tk.cc 子域）。
 //         所以兜底请求必须 ad+view 一起带，缺 view 必失败。
+//   2026-12-20 故障：站方又改一层，光带 ad+view 取链回
+//         {"error":"...link has expired..."}，必须先按站方网页
+//         自己的流程打卡：POST https://embedorigin.cc/app/v1/play/
+//         <code>/beat，JSON 体带 view 令牌（session 随机串、
+//         watched_sec/adblock/ref/pos/len 照客户端填），打卡成功
+//         （204）后再带 ad+view+ref 取一遍才返回 hls。实测最新
+//         两条+老视频均通，流域名仍 so279tk.cc 子域。
 //
 // 依赖：运行环境提供的 createCheerio()、$fetch、jsonify、argsify、$print。
 
@@ -259,12 +266,42 @@ function extractSoPlay(html) {
   }
 }
 
-// 播放页客户端解析流程（2026-12-10 实测，2026-12-19 更新）：直取
-// embed 页拿 ad 令牌，再带 ad+ref 取一遍，读 #so-play 里 data.hls
-// （带签名 master.m3u8）。2026-12-19 起只带 ad 会返回
-// "The player has not checked in yet"，必须把第一遍 #so-play 里的
-// data.view 令牌也一起带上（ad+view+ref）才返回 hls；rn/fb 若
-// 第一遍给了也照站方客户端的做法一并带上。
+// 播放页客户端解析流程（2026-12-10 实测，2026-12-20 更新）：直取
+// embed 页拿 ad/view 令牌，先 POST beat 打卡（2026-12-20 起站方
+// 要求，不打卡带 ad+view 取链回 link has expired），再带
+// ad+view+ref 取一遍，读 #so-play 里 data.hls（带签名
+// master.m3u8）；rn/fb 若第一遍给了也照站方客户端一并带上。
+async function beatCheckIn(embedUrl, so, referer) {
+  try {
+    const code = (so && so.file_code) || (embedUrl.match(/\/e\/([^/?#]+)/) || [])[1]
+    if (!code || !so || !so.view) return false
+    const session = Math.random().toString(36).slice(2) + Date.now().toString(36)
+    const res = await $fetch.post(
+      'https://embedorigin.cc/app/v1/play/' + encodeURIComponent(code) + '/beat',
+      JSON.stringify({
+        session: session,
+        watched_sec: 0,
+        adblock: false,
+        ref: referer,
+        pos: 0,
+        len: Math.floor((so && so.duration) || 0),
+        view: so.view,
+      }),
+      {
+        headers: {
+          'User-Agent': UA,
+          'Referer': embedUrl,
+          'Content-Type': 'application/json',
+        },
+      }
+    )
+    return !res || !res.status || res.status < 400
+  } catch (e) {
+    $print('beat 打卡错误: ' + e)
+    return false
+  }
+}
+
 async function resolveStreamOrigin(embedUrl, referer) {
   try {
     const { data } = await $fetch.get(embedUrl, {
@@ -285,17 +322,21 @@ async function resolveStreamOrigin(embedUrl, referer) {
     if (so && so.view) url2 += '&view=' + encodeURIComponent(so.view)
     if (so && so.rn) url2 += '&rn=' + encodeURIComponent(so.rn)
     if (so && so.fb) url2 += '&fb=' + encodeURIComponent(so.fb)
-    const res2 = await $fetch.get(url2, {
-      headers: {
-        'User-Agent': UA,
-        'Referer': referer,
-      },
-    })
-    const html2 = typeof res2.data === 'string' ? res2.data : JSON.stringify(res2.data || '')
-    found = extractM3u8(html2)
-    if (found) return found
-    const so2 = extractSoPlay(html2)
-    if (so2 && (so2.hls || so2.mp4)) return so2.hls || so2.mp4
+    // 先打卡再取链；取不到再打一次卡重试一遍（照站方客户端兜底）。
+    for (let attempt = 0; attempt < 3; attempt++) {
+      await beatCheckIn(embedUrl, so, referer)
+      const res2 = await $fetch.get(url2, {
+        headers: {
+          'User-Agent': UA,
+          'Referer': referer,
+        },
+      })
+      const html2 = typeof res2.data === 'string' ? res2.data : JSON.stringify(res2.data || '')
+      found = extractM3u8(html2)
+      if (found) return found
+      const so2 = extractSoPlay(html2)
+      if (so2 && (so2.hls || so2.mp4)) return so2.hls || so2.mp4
+    }
     return ''
   } catch (e) {
     $print('resolveStreamOrigin 错误: ' + e)

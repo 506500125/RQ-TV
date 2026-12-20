@@ -138,7 +138,7 @@ function parseCards($, html) {
   return cards
 }
 
-async function fetchCards(url) {
+async function fetchCardsPage(url) {
   const { data } = await $fetch.get(url, {
     headers: {
       'User-Agent': UA,
@@ -149,7 +149,24 @@ async function fetchCards(url) {
   })
   const html = typeof data === 'string' ? data : JSON.stringify(data || '')
   const $ = cheerio.load(html)
-  return parseCards($, html)
+  // 分页末页：分页链接里最大的 page=N（末页链接也在里面）。
+  // 2026-12-20 实测「最新/最热」只有 3 页，请求第 4 页起站方
+  // 直接跳回第 3 页内容，电视一直往下翻就一直刷出重复的；
+  // 超过末页必须返回空，电视才知道到底了。普通分类几百页，
+  // 末页链接同样在分页区，不受影响。
+  let maxPage = 1
+  const pageRe = /[?&]page=(\d+)/g
+  let pm
+  while ((pm = pageRe.exec(html)) !== null) {
+    const n = parseInt(pm[1], 10)
+    if (n > maxPage) maxPage = n
+  }
+  return { cards: parseCards($, html), maxPage: maxPage }
+}
+
+async function fetchCards(url) {
+  const r = await fetchCardsPage(url)
+  return r.cards
 }
 
 function listUrl(slug, page) {
@@ -202,8 +219,10 @@ async function getCards(ext) {
   const slug = String(id || 'latest')
 
   try {
-    cards = await fetchCards(listUrl(slug, page))
-    $print('抓到视频数量: ' + cards.length)
+    const r = await fetchCardsPage(listUrl(slug, page))
+    // 超过末页站方会跳回末页内容（最新只有 3 页），返回空防重复
+    cards = page > r.maxPage ? [] : r.cards
+    $print('抓到视频数量: ' + cards.length + '（第 ' + page + '/' + r.maxPage + ' 页）')
   } catch (e) {
     $print('getCards 错误: ' + e)
   }
