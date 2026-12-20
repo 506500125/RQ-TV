@@ -16,7 +16,9 @@
 // 依赖：createCheerio()、$fetch、jsonify、argsify、$print。
 
 const cheerio = createCheerio()
-const UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1'
+// 桌面 UA：移动 UA 可能被站方跳移动版/年龄门，结构与桌面版不同
+const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
+const UA_MOBILE = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1'
 
 const appConfig = {
   ver: 1,
@@ -56,7 +58,8 @@ function parseCards($) {
   $('a[href*="/video/"]').each((_, el) => {
     const a = $(el)
     const href = String(a.attr('href') || '').trim()
-    const m = href.match(/^\/?([\da-z]+)\/video\/([^/?#]+)/i)
+    // href 可能是相对 /{id}/video/{slug}，也可能是绝对 https://spankbang.com/{id}/video/{slug}
+    const m = href.match(/(?:^|\/)([\da-z]+)\/video\/([^/?#]+)/i)
     if (!m) return
     const detailUrl = appConfig.site + '/' + m[1] + '/video/' + m[2]
     if (seen[detailUrl]) return
@@ -81,6 +84,11 @@ function parseCards($) {
     title = title.replace(/\+/g, ' ')
     if (!title) title = decodeURIComponent(m[2]).replace(/\+/g, ' ')
     let pic = String(img.attr('data-src') || img.attr('src') || '').trim()
+    if (!pic || /^data:image\//i.test(pic)) {
+      const ss = String(img.attr('srcset') || box.find('source').first().attr('srcset') || box.find('source').first().attr('data-src') || '')
+      const sm = ss.match(/https?:\/\/[^\s,]+/)
+      if (sm) pic = sm[0]
+    }
     if (/^data:image\//i.test(pic)) pic = ''
     const dm = boxText.match(/(\d{1,2}:\d{2}(?::\d{2})?)/)
     seen[detailUrl] = true
@@ -95,18 +103,52 @@ function parseCards($) {
   return cards
 }
 
-async function fetchCards(url) {
+// 正则兜底：cheerio 解析为 0 时直接扫 HTML 里的视频链接
+function parseCardsByRegex(html) {
+  const cards = []
+  const seen = {}
+  const re = /href\s*=\s*(["'])((?:https?:\/\/[^"']*?)?\/([\da-z]+)\/video\/([^"'/?#]+)[^"']*)\1/gi
+  let m
+  while ((m = re.exec(html)) !== null) {
+    const detailUrl = appConfig.site + '/' + m[3] + '/video/' + m[4]
+    if (seen[detailUrl]) continue
+    seen[detailUrl] = true
+    // 在链接附近找封面（tbi.sb-cd.com）
+    const around = html.slice(Math.max(0, m.index - 800), m.index + 800)
+    const pm = around.match(/https?:\/\/tbi\.sb-cd\.com\/[^\s"'<>]+/)
+    let title = ''
+    try { title = decodeURIComponent(m[4]).replace(/\+/g, ' ') } catch (e) { title = m[4].replace(/\+/g, ' ') }
+    cards.push({ vod_id: detailUrl, vod_name: title, vod_pic: pm ? pm[0] : '', vod_remarks: '', ext: { url: detailUrl } })
+  }
+  return cards
+}
+
+async function fetchHtml(url, ua) {
   const { data } = await $fetch.get(url, {
     headers: {
-      'User-Agent': UA,
+      'User-Agent': ua,
       'Referer': appConfig.site + '/',
       'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
       'Accept-Language': 'en-US,en;q=0.9',
-      'Cookie': 'country=US',
+      // 不带 country=US：部分地区会触发年龄验证 withholding 列表
     },
   })
-  const html = typeof data === 'string' ? data : JSON.stringify(data || '')
-  return parseCards(cheerio.load(html))
+  return typeof data === 'string' ? data : JSON.stringify(data || '')
+}
+
+async function fetchCards(url) {
+  let html = await fetchHtml(url, UA)
+  let cards = parseCards(cheerio.load(html))
+  if (!cards.length) cards = parseCardsByRegex(html)
+  if (!cards.length) {
+    // 换移动 UA 再试一次（站方可能按 UA 分流/拦截）
+    $print('桌面UA列表为空（html长度 ' + html.length + '），换移动UA重试')
+    html = await fetchHtml(url, UA_MOBILE)
+    cards = parseCards(cheerio.load(html))
+    if (!cards.length) cards = parseCardsByRegex(html)
+    if (!cards.length) $print('仍为空，html长度 ' + html.length + '，开头: ' + html.slice(0, 200))
+  }
+  return cards
 }
 
 async function getCards(ext) {
@@ -164,7 +206,7 @@ async function getPlayinfo(ext) {
       finalMediaUrl = targetUrl
     } else if (targetUrl) {
       const { data } = await $fetch.get(targetUrl, {
-        headers: { 'User-Agent': UA, 'Referer': referer, 'Accept-Language': 'en-US,en;q=0.9', 'Cookie': 'country=US' },
+        headers: { 'User-Agent': UA, 'Referer': referer, 'Accept-Language': 'en-US,en;q=0.9' },
       })
       const html = typeof data === 'string' ? data : JSON.stringify(data || '')
       finalMediaUrl = pickStream(extractStreamMap(html))
