@@ -123,32 +123,56 @@ function parseCardsByRegex(html) {
   return cards
 }
 
-async function fetchHtml(url, ua) {
-  const { data } = await $fetch.get(url, {
-    headers: {
-      'User-Agent': ua,
-      'Referer': appConfig.site + '/',
-      'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-      'Accept-Language': 'en-US,en;q=0.9',
-      // 不带 country=US：部分地区会触发年龄验证 withholding 列表
-    },
-  })
+async function fetchHtml(url, ua, cookie) {
+  const headers = {
+    'User-Agent': ua,
+    'Referer': appConfig.site + '/',
+    'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+    'Accept-Language': 'en-US,en;q=0.9',
+  }
+  if (cookie) headers['Cookie'] = cookie
+  const { data } = await $fetch.get(url, { headers })
   return typeof data === 'string' ? data : JSON.stringify(data || '')
 }
 
-async function fetchCards(url) {
-  let html = await fetchHtml(url, UA)
-  let cards = parseCards(cheerio.load(html))
-  if (!cards.length) cards = parseCardsByRegex(html)
-  if (!cards.length) {
-    // 换移动 UA 再试一次（站方可能按 UA 分流/拦截）
-    $print('桌面UA列表为空（html长度 ' + html.length + '），换移动UA重试')
-    html = await fetchHtml(url, UA_MOBILE)
-    cards = parseCards(cheerio.load(html))
-    if (!cards.length) cards = parseCardsByRegex(html)
-    if (!cards.length) $print('仍为空，html长度 ' + html.length + '，开头: ' + html.slice(0, 200))
+function diagnose(html) {
+  const title = (html.match(/<title[^>]*>([^<]*)<\/title>/i) || [])[1] || ''
+  let kind = '未知页面'
+  if (/just a moment|cf-browser-verification|checking your browser|attention required/i.test(html)) kind = 'Cloudflare拦截'
+  else if (/age|verify|18\+|adult/i.test(title + html.slice(0, 3000)) && !/\/video\//.test(html)) kind = '疑似年龄门'
+  else if (/\/video\//.test(html)) kind = '有视频链接'
+  return kind + ' len=' + html.length + ' title=' + title.slice(0, 60)
+}
+
+async function fetchCards(url, withDiag) {
+  // 电视实测分类为空（2026-12-20 两版）：能用的源（XChina/SexBJCam）
+  // 都用 iPhone UA；yt-dlp 提取器带 Cookie: country=US 绕地区年龄门
+  // withholding。逐组合重试，任一出卡即停。
+  const attempts = [
+    [UA_MOBILE, 'country=US'],
+    [UA, 'country=US'],
+    [UA_MOBILE, ''],
+    [UA, ''],
+  ]
+  let lastDiag = ''
+  for (const [ua, cookie] of attempts) {
+    const html = await fetchHtml(url, ua, cookie)
+    const clean = html.replace(/\\\//g, '/')
+    let cards = parseCards(cheerio.load(clean))
+    if (!cards.length) cards = parseCardsByRegex(clean)
+    $print('尝试 UA=' + (ua === UA_MOBILE ? 'iPhone' : '桌面') + ' cookie=' + (cookie || '无') + ' 卡片=' + cards.length + ' ' + diagnose(html))
+    if (cards.length) return cards
+    lastDiag = diagnose(html)
   }
-  return cards
+  // 仍为空：返回一张诊断卡，电视上能直接看到被拦原因
+  if (!withDiag) return []
+  return [{
+    vod_id: 'diag',
+    vod_name: '诊断(无视频): ' + lastDiag,
+    vod_pic: '',
+    vod_remarks: '把这行字告诉助手',
+    ext: { url: '' },
+  }]
 }
 
 async function getCards(ext) {
@@ -158,7 +182,7 @@ async function getCards(ext) {
   const path = String(id || '/new_videos/')
   const url = appConfig.site + path + (page > 1 ? page + '/' : '')
   try {
-    cards = await fetchCards(url)
+    cards = await fetchCards(url, true)
     $print('抓到视频数量: ' + cards.length + '（第 ' + page + ' 页）')
   } catch (e) {
     $print('getCards 错误: ' + e)
