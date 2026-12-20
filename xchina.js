@@ -106,6 +106,21 @@ const appConfig = {
         id: '/video-series/20',
       },
     },
+    // 足/臀：站方无正式分类，用搜索页当分类（2026-12-20 实测：
+    // 搜“足交”111 个 5 页、搜“美臀”25 个 2 页，每页 24 条）。
+    // 必须带 type=video，不带抓的是聚合预览页只出前 8 条。
+    {
+      name: '足',
+      ext: {
+        id: '/search?q=' + encodeURIComponent('足交') + '&type=video',
+      },
+    },
+    {
+      name: '臀',
+      ext: {
+        id: '/search?q=' + encodeURIComponent('美臀') + '&type=video',
+      },
+    },
   ],
 }
 
@@ -192,7 +207,9 @@ async function getCards(ext) {
   // /<分类>/N（与 /videos/new/N 同一规律推断，未实测）。
   let base = String(id || '/videos/new').replace(/\/$/, '')
   let url = appConfig.site + base
-  if (page > 1) url = url + '/' + page
+  // 搜索页当分类（足/臀）：id 带查询串，翻页用 &page=N；
+  // 普通分类翻页用 /N。
+  if (page > 1) url = url + (base.indexOf('?') !== -1 ? '&page=' + page : '/' + page)
 
   try {
     const { data } = await $fetch.get(url, {
@@ -296,8 +313,12 @@ async function search(ext) {
   // 以下仅 mock 验证、未实测，电视上验证。
   if (page > 1) return jsonify({ list: cards })
   const seenAll = {}
-  for (let p = 1; p <= 10; p++) {
-    let url = appConfig.site + '/search?q=' + encodeURIComponent(text)
+  const deadline = Date.now() + 25000
+  for (let p = 1; ; p++) {
+    if (p > 1 && Date.now() > deadline) break
+    // 必须带 type=video（2026-12-20 实测）：不带抓的是聚合预览页，
+    // 只出前 8 条且翻不了页；带上才是完整视频列表 24 条/页。
+    let url = appConfig.site + '/search?q=' + encodeURIComponent(text) + '&type=video'
     if (p > 1) url += '&page=' + p
     try {
       const { data } = await $fetch.get(url, {
