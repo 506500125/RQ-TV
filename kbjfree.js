@@ -49,23 +49,23 @@ function normalizeUrl(raw) {
 function parseCards($) {
   const cards = []
   const seen = {}
-  $('a[href*="/watch/"]').each((_, el) => {
+  $('a[href]').each((_, el) => {
     const a = $(el)
     const href = String(a.attr('href') || '').trim()
-    const m = href.match(/\/watch\/([A-Za-z0-9_-]+)/)
+    const m = href.match(/\/(?:watch|video|videos|v)\/([A-Za-z0-9_-]+)/) || href.match(/[?&]v=([A-Za-z0-9_-]+)/)
     if (!m) return
     const detailUrl = appConfig.site + '/watch/' + m[1]
     if (seen[detailUrl]) return
     const img = a.find('img').first()
     const boxText = a.text().replace(/\s+/g, ' ').trim()
     // 付费锁定卡过滤：播不了的不进列表
-    if (/premium|locked|members only|upgrade/i.test(boxText)) return
+    if (/locked|members only|upgrade to|premium only/i.test(boxText)) return
     let title = String(img.attr('alt') || a.attr('title') || '').trim()
     if (!title) {
       title = boxText.replace(/\d{1,2}:\d{2}(:\d{2})?/g, '').replace(/\s+/g, ' ').trim()
     }
     if (!title) title = m[1]
-    let pic = String(img.attr('src') || img.attr('data-src') || '').trim()
+    let pic = String(img.attr('src') || img.attr('data-src') || img.attr('data-lazy-src') || (img.attr('srcset')||'').split(',')[0].trim().split(' ')[0] || '').trim()
     if (/^data:image\//i.test(pic)) pic = ''
     const dm = boxText.match(/(\d{1,2}:\d{2}(?::\d{2})?)/)
     seen[detailUrl] = true
@@ -80,25 +80,30 @@ function parseCards($) {
   return cards
 }
 
-// 正则兜底：cheerio 解析为 0 时扫 HTML 里的 /watch/ 链接与封面
+// 正则兜底：扫各种形态的视频链接（href/JSON转义/RSC数据）+就近封面
 function parseCardsByRegex(html) {
   const cards = []
   const seen = {}
-  const re = /href\s*=\s*(["'])(?:https?:\/\/[^"']*?)?\/watch\/([A-Za-z0-9_-]+)[^"']*\1/gi
+  const clean = String(html||'').replace(/\\u002F/gi,'/').replace(/\\\//g,'/').replace(/\\"/g,'"')
+  const re = /\/(?:watch|video|videos|v)\/([A-Za-z0-9_-]{3,})/g
   let m
-  while ((m = re.exec(html)) !== null) {
-    const detailUrl = appConfig.site + '/watch/' + m[2]
+  while ((m = re.exec(clean)) !== null) {
+    if (/^(recent|popular|trending|categories|tags|models)$/i.test(m[1])) continue
+    const detailUrl = appConfig.site + '/watch/' + m[1]
     if (seen[detailUrl]) continue
+    const around = clean.slice(Math.max(0, m.index - 600), m.index + 900)
+    // 只看链接附近小窗口的明确锁定字样，避免邻卡Premium误杀
+    const near = clean.slice(m.index, m.index + 350).replace(/<[^>]+>/g,' ')
+    if (/locked|upgrade to|premium only/i.test(near)) { seen[detailUrl]=true; continue }
     seen[detailUrl] = true
-    const around = html.slice(Math.max(0, m.index - 800), m.index + 1200)
-    if (/premium|locked/i.test(around.replace(/<[^>]+>/g, ' '))) continue
-    const pm = around.match(/https?:\/\/storage\.marshlecdn\.com\/[^\s"'<>]+/)
-    const am = around.match(/alt="([^"]+)"/)
+    const pm = around.match(/https?:\/\/[^\s"'<>]+?\.(?:webp|jpg|jpeg|png)(?:\?[^\s"'<>]*)?/i)
+    const am = around.match(/alt="([^"]{2,})"/) || around.match(/"(?:title|name)"\s*:\s*"([^"]{2,})"/)
+    const dm = around.match(/(\d{1,2}:\d{2}(?::\d{2})?)/)
     cards.push({
       vod_id: detailUrl,
-      vod_name: am ? am[1] : m[2],
+      vod_name: am ? am[1] : m[1],
       vod_pic: pm ? pm[0] : '',
-      vod_remarks: '',
+      vod_remarks: dm ? dm[1] : '',
       ext: { url: detailUrl },
     })
   }
@@ -111,7 +116,12 @@ function diagnose(html) {
   if (/just a moment|cf-browser-verification|checking your browser|attention required/i.test(html)) kind = 'Cloudflare拦截'
   else if (/\/watch\//.test(html)) kind = '有视频链接'
   else if (/login|sign in|upgrade|premium/i.test(html)) kind = '疑似付费墙/登录墙'
-  return kind + ' len=' + String(html || '').length + ' title=' + title.slice(0, 60)
+  const h=String(html||'')
+  const wl=(h.match(/\/(?:watch|video|videos|v)\/[A-Za-z0-9_-]{3,}/g)||[]).length
+  const imgs=(h.match(/<img/gi)||[]).length
+  const prem=(h.match(/premium|locked|upgrade/gi)||[]).length
+  const nd=/__NEXT_DATA__|self\.__next_f|buildId/.test(h)?1:0
+  return kind + ' len=' + h.length + ' 链接=' + wl + ' 图=' + imgs + ' 付费词=' + prem + ' Next数据=' + nd + ' title=' + title.slice(0, 40)
 }
 
 async function fetchHtml(url, ua, cookie) {
