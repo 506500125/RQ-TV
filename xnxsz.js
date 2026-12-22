@@ -37,7 +37,13 @@
 // 依赖：运行环境提供的 createCheerio()、$fetch、jsonify、argsify、$print。
 
 const cheerio = createCheerio()
-const UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1'
+// UA 必须用桌面版（2026-12-22 修）：站方/服务器对移动 UA（iPhone、Android
+// 都中招）有概率 302 跳转到陌生空站 1219mb.00b.click（占位页「恭喜，
+// 站点创建成功！」），实测移动 UA 约四成请求被跳、桌面 UA 24/24 正常；
+// 被跳的请求跟随跳转后解析不到卡片，列表/搜索就随机返回 0 条（今早
+// 自检最新、在线播放 0 条而搜索正常，就是搜索那几页没被跳的运气）。
+// 桌面 UA 返回的列表结构与移动版一致（卡片数、封面、REST 字段都一样）。
+const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
 
 const appConfig = {
   ver: 1,
