@@ -1,15 +1,22 @@
 // thebjav.js — TheBJAV（thebjav.com）的 XPTV JS 扩展源
 // 站点：https://thebjav.com ，WordPress 站（与 SexBJCam 同主题），
 //   韩国 BJ 整场录播，免费、无会员无积分（2026-12-22 实测）。
-// 结构（2026-12-22 虚拟机实测真站）：
-//   最新 /?filter=latest、最热 /?filter=most-viewed（实测确为按观看量
-//   排序，老视频在前）、分类 /category/{slug}/（wp-json 分类表实测：
-//   korean-bj 65943、pandatv 20769、afreecatv 2127、korean-amateur
-//   1117、popkontv 717、flextv 761、mafiatv 115；fc2 类 count=0 不加）。
+// 结构（2026-12-22 虚拟机实测真站，2026-12-28 修翻页）：
+//   站方主题翻页坏了（实测）：最新 /?filter=latest 第1页跳过真正的
+//   最新20条（显示第21-40条）、/page/2/?filter=latest 与第1页完全
+//   相同；分类页混入侧栏6条推荐、页间大面积重叠。故最新与各分类
+//   改走 wp-json 数据接口：/wp-json/wp/v2/posts?per_page=20&page=N，
+//   分类加 categories=ID（韩国BJ=1、熊猫TV=3446、AfreecaTV=3449、
+//   韩国素人=3705、PopkonTV=3448、FlexTV=3447、MafiaTV=3452，
+//   2026-12-28 实测），_embed=wp:featuredmedia 取封面，翻页无重叠。
+//   代价：接口无时长字段，最新/分类卡片备注只剩日期。
+//   接口拉不到时回退旧 HTML 列表（翻页毛病会回来，但不至于空列表）。
+//   最热无接口排序字段（观看量 meta 未暴露），保留 HTML
+//   /?filter=most-viewed 并限定 main 区域去侧栏污染；其第2页起
+//   重叠是站方问题，暂接受。搜索保留 HTML /?s=关键词，
+//   翻页 /page/N/?s=关键词，parseCards 同样限定 main 区域。
 //   卡片 article.loop-video > a[href=详情] > img.video-main-thumb，
 //   标题在 a title / img alt，封面 wp-content/uploads 下 jpg。
-//   翻页 /page/N/（带 ?filter 的把 /page/N/ 插到查询串前）；
-//   搜索 /?s=关键词，翻页 /page/N/?s=关键词。
 //   详情页主播放器 iframe（广告 magsrv 在外）：新视频 embedorigin.cc
 //   /e/{code}，老视频 streamtape.com/e/{code}/，个别 filemoon.to/e/。
 //   embedorigin 取流（实测）：GET 播放页取 so-play JSON 里的 ad/view
@@ -26,16 +33,18 @@ const appConfig = {
   ver: 1,
   title: 'TheBJAV',
   site: 'https://thebjav.com',
+  // id 以 wp: 开头走 wp-json 接口（wp:最新全部、wp:数字=分类ID）；
+  // 其余 id 是 HTML 路径（最热）。分类名全中文不变。
   tabs: [
-    { name: '最新', ext: { id: '/?filter=latest' } },
+    { name: '最新', ext: { id: 'wp:' } },
     { name: '最热', ext: { id: '/?filter=most-viewed' } },
-    { name: '韩国BJ', ext: { id: '/category/korean-bj/' } },
-    { name: '熊猫TV', ext: { id: '/category/pandatv/' } },
-    { name: 'AfreecaTV', ext: { id: '/category/afreecatv/' } },
-    { name: '韩国素人', ext: { id: '/category/korean-amateur/' } },
-    { name: 'PopkonTV', ext: { id: '/category/popkontv/' } },
-    { name: 'FlexTV', ext: { id: '/category/flextv/' } },
-    { name: 'MafiaTV', ext: { id: '/category/mafiatv/' } },
+    { name: '韩国BJ', ext: { id: 'wp:1' } },
+    { name: '熊猫TV', ext: { id: 'wp:3446' } },
+    { name: 'AfreecaTV', ext: { id: 'wp:3449' } },
+    { name: '韩国素人', ext: { id: 'wp:3705' } },
+    { name: 'PopkonTV', ext: { id: 'wp:3448' } },
+    { name: 'FlexTV', ext: { id: 'wp:3447' } },
+    { name: 'MafiaTV', ext: { id: 'wp:3452' } },
   ],
 }
 
@@ -55,8 +64,13 @@ function normalizeUrl(rawUrl, baseUrl) {
 function parseCards($) {
   const cards = []
   const seen = {}
-  let items = $('article.loop-video')
+  // 只取 main 正文区卡片：侧栏推荐也是 article.loop-video，
+  // 不限定会每页混入 6 条（2026-12-28 实测）。搜索/最热同理受益。
+  let items = $('main article.loop-video')
   if (!items.length) items = $('main article')
+  if (!items.length) {
+    items = $('article.loop-video').filter((_, el) => $(el).closest('aside').length === 0)
+  }
   if (!items.length) items = $('article')
 
   items.each((_, el) => {
@@ -126,12 +140,116 @@ async function fetchCards(url) {
   return parseCards(cheerio.load(html))
 }
 
+// wp-json 标题是 HTML 转义过的（&amp;、&#8217; 等），解回来
+function decodeEntities(s) {
+  return String(s || '')
+    .replace(/&#(\d+);/g, (_, n) => String.fromCharCode(parseInt(n, 10)))
+    .replace(/&#x([0-9a-fA-F]+);/g, (_, n) => String.fromCharCode(parseInt(n, 16)))
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&amp;/g, '&')
+}
+
+// 最新/分类走 wp-json：catId 为空=全部最新。接口无时长，备注只剩日期。
+async function fetchWpCards(catId, page) {
+  let url = appConfig.site + '/wp-json/wp/v2/posts?per_page=20&page=' + page +
+    '&_embed=wp:featuredmedia&_fields=id,date,link,title,_embedded,_links'
+  if (catId) url += '&categories=' + catId
+  const { data } = await $fetch.get(url, {
+    headers: {
+      'User-Agent': UA,
+      'Referer': appConfig.site + '/',
+      'Accept': 'application/json',
+      'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
+    },
+  })
+  let posts = data
+  if (typeof posts === 'string') {
+    try { posts = JSON.parse(posts) } catch (e) { posts = null }
+  }
+  if (!Array.isArray(posts)) {
+    // 超出末页接口返回错误对象（rest_post_invalid_page_number），当空页
+    $print('wp-json 非数组返回（可能已翻过末页）: ' + JSON.stringify(posts || '').slice(0, 120))
+    return []
+  }
+  const cards = []
+  const seen = {}
+  posts.forEach((p) => {
+    const href = normalizeUrl(p.link || '', appConfig.site)
+    if (!href || seen[href]) return
+    const title = decodeEntities((p.title && p.title.rendered) || '').replace(/\s+/g, ' ').trim()
+    if (!title) return
+    let cover = ''
+    const media = p._embedded && p._embedded['wp:featuredmedia'] && p._embedded['wp:featuredmedia'][0]
+    if (media) cover = media.source_url || ''
+    const uploadDate = String(p.date || '').slice(0, 10)
+    seen[href] = true
+    cards.push({
+      vod_id: href,
+      vod_name: title,
+      vod_pic: normalizeUrl(cover, appConfig.site),
+      vod_remarks: uploadDate,
+      ext: { url: href },
+    })
+  })
+  return cards
+}
+
+// wp-json 拉不到时的 HTML 回退路径（旧列表地址）
+const WP_HTML_FALLBACK = {
+  '': '/?filter=latest',
+  '1': '/category/korean-bj/',
+  '3446': '/category/pandatv/',
+  '3449': '/category/afreecatv/',
+  '3705': '/category/korean-amateur/',
+  '3448': '/category/popkontv/',
+  '3447': '/category/flextv/',
+  '3452': '/category/mafiatv/',
+}
+
 async function getCards(ext) {
   ext = argsify(ext)
   let cards = []
   const { page = 1, id } = ext
   try {
-    cards = await fetchCards(listPageUrl(id, page))
+    if (typeof id === 'string' && id.startsWith('wp:')) {
+      const catId = id.slice(3)
+      try {
+        cards = await fetchWpCards(catId, page)
+      } catch (e) {
+        $print('wp-json 失败，回退 HTML: ' + e)
+        cards = []
+      }
+      if (cards.length === 0 && page <= 1) {
+        // 第1页接口为空多半是接口被拦/改版，回退 HTML 不至于空列表；
+        // 第2页起为空可能是真翻过末页，不回退（回退会把第1页重复塞进来）
+        const htmlId = WP_HTML_FALLBACK[catId]
+        if (htmlId) {
+          $print('wp-json 第1页为空，回退 HTML: ' + htmlId)
+          cards = await fetchCards(listPageUrl(htmlId, page))
+        }
+      }
+      // 部分老帖 featured_media=0，接口给不出封面（韩国素人/FlexTV
+      // 实测），但 HTML 卡片有封面：缺封面时拉同页 HTML 按链接补。
+      if (cards.some((c) => !c.vod_pic) && WP_HTML_FALLBACK[catId]) {
+        try {
+          const htmlCards = await fetchCards(listPageUrl(WP_HTML_FALLBACK[catId], page))
+          const coverById = {}
+          htmlCards.forEach((c) => { if (c.vod_pic) coverById[c.vod_id] = c.vod_pic })
+          let filled = 0
+          cards.forEach((c) => {
+            if (!c.vod_pic && coverById[c.vod_id]) { c.vod_pic = coverById[c.vod_id]; filled++ }
+          })
+          $print('HTML 补封面: ' + filled + ' 条')
+        } catch (e) {
+          $print('补封面失败（不影响列表）: ' + e)
+        }
+      }
+    } else {
+      cards = await fetchCards(listPageUrl(id, page))
+    }
     $print('抓到视频数量: ' + cards.length + '（第 ' + page + ' 页）')
   } catch (e) {
     $print('getCards 错误: ' + e)
