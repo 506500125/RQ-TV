@@ -5,8 +5,14 @@
 //   WordPress Vidorev 主题，详情 /info-<id>.html → /v/<id>，旧地址 410）：
 //   列表：服务端静态 HTML，每页 12 条。直接用 /t/ 地址（见下面 TOPIC 表），
 //         翻页 ?page=N，实测第 2 页内容不同、0 重叠。
-//         注意：5 个分类并到同一个 /t/国内片商，日本无码=日韩无码、
-//         日本有码=日韩有码也是同一页，是站里合并了。
+//         2026-12-30 分类去重修复（Rookie 反馈分类影片重复）：
+//         旧表 5 个分类共用 /t/国内片商、日本=日韩同页、杏吧旧
+//         地址重定向丢页码、动漫剧情指向 AV大全、欧美高清指向
+//         OnlyFans；站方结构已变，皇家华人/性视界/兔子先生改走
+//         /t/国产AV/ 子分类，杏吧改 /t/探花/杏吧，动漫剧情改
+//         /t/动漫，欧美高清改 /t/欧美，麻豆等子分类更新为
+//         /t/国产AV/...，删国产新片/日韩无码/日韩有码 3 个纯
+//         重复分类，22→19 分类。
 //   分类（页面右侧“分类”侧边栏实测 20 项，href 均为 ASCII slug）：
 //         guochanav 国产视频、guochanxinpian 国产新片、
 //         tanhadashen 探花大神、wanoujiejie 玩偶姐姐、madou 麻豆、
@@ -53,7 +59,6 @@ const appConfig = {
     { name: '最新', ext: { id: 'latest' } },
     { name: '最热', ext: { id: 'hottest' } },
     { name: '国产视频', ext: { id: 'guochanav' } },
-    { name: '国产新片', ext: { id: 'guochanxinpian' } },
     { name: '探花大神', ext: { id: 'tanhadashen' } },
     { name: '玩偶姐姐', ext: { id: 'wanoujiejie' } },
     { name: '麻豆', ext: { id: 'madou' } },
@@ -69,8 +74,6 @@ const appConfig = {
     { name: '兔子先生', ext: { id: 'tuzishengxian' } },
     { name: '欧美高清', ext: { id: 'oumeigaoqing' } },
     { name: '动漫剧情', ext: { id: 'dongmanjuqing' } },
-    { name: '日韩无码', ext: { id: 'rihanwuma' } },
-    { name: '日韩有码', ext: { id: 'rihanyouma' } },
     { name: '杏吧', ext: { id: 'xingbashipin' } },
   ],
 }
@@ -182,34 +185,31 @@ function listUrl(slug, page) {
 // 永远回第 1 页。必须直接请求 /t/ 地址，翻页 ?page=N（实测
 // /t/国内片商?page=2 和 /t/国内片商/麻豆传媒?page=2 都是
 // 第 2 页、内容不同）。
-// 注意站里结构变了：5 个分类（国产视频/国产新片/皇家华人/
-// 性视界/兔子先生）都并到同一个 /t/国内片商，日本无码=日韩无码、
-// 日本有码=日韩有码也是同一页；这些分类点开内容会一样，是站里
-// 合并了，不是翻页 bug。最新 /t/latest 现在只有 9 页。
+// 2026-12-30 去重修复后：国产视频走 /t/国产AV，皇家华人/
+// 性视界/兔子先生走各自子分类，杏吧 /t/探花/杏吧，动漫剧情
+// /t/动漫，欧美高清 /t/欧美；国产新片/日韩无码/日韩有码
+// 与其他分类同页已删。最新 /t/latest 页数以分页区为准。
 // 表里是浏览器逐个打开 /<slug>.html 记下的最终地址（已编码）。
 const TOPIC = {
   latest: '/t/latest', // 最新
   hottest: '/t/latest?or=viewed', // 最热（最多观看，2026-12-04 实测：?or=viewed 与最新 0 重叠，第 2 页另 12 条；?or=likes 是最多喜欢，未采用）
-  guochanav: '/t/%E5%9B%BD%E5%86%85%E7%89%87%E5%95%86', // 国内片商
-  guochanxinpian: '/t/%E5%9B%BD%E5%86%85%E7%89%87%E5%95%86', // 国内片商
+  guochanav: '/t/%E5%9B%BD%E4%BA%A7AV', // 国产AV
   tanhadashen: '/t/%E6%8E%A2%E8%8A%B1', // 探花
   wanoujiejie: '/t/OnlyFans/%E7%8E%A9%E5%81%B6%E5%A7%90%E5%A7%90', // OnlyFans/玩偶姐姐
-  madou: '/t/%E5%9B%BD%E5%86%85%E7%89%87%E5%95%86/%E9%BA%BB%E8%B1%86%E4%BC%A0%E5%AA%92', // 国内片商/麻豆传媒
+  madou: '/t/%E5%9B%BD%E4%BA%A7AV/%E9%BA%BB%E8%B1%86%E4%BC%A0%E5%AA%92', // 国产AV/麻豆传媒
   ribenwuma: '/t/AV%E5%A4%A7%E5%85%A8/%E6%97%A5%E6%9C%AC%E6%97%A0%E7%A0%81', // AV大全/日本无码
   ribenyouma: '/t/AV%E5%A4%A7%E5%85%A8/%E6%97%A5%E6%9C%AC%E6%9C%89%E7%A0%81', // AV大全/日本有码
-  mitaoyingxiang: '/t/%E5%9B%BD%E5%86%85%E7%89%87%E5%95%86/%E8%9C%9C%E6%A1%83%E5%BD%B1%E5%83%8F', // 国内片商/蜜桃影像
-  guodongchuanmei: '/t/%E5%9B%BD%E5%86%85%E7%89%87%E5%95%86/%E6%9E%9C%E5%86%BB%E4%BC%A0%E5%AA%92', // 国内片商/果冻传媒
-  xingkongwuxian: '/t/%E5%9B%BD%E5%86%85%E7%89%87%E5%95%86/%E6%98%9F%E7%A9%BA%E6%97%A0%E9%99%90%E4%BC%A0%E5%AA%92', // 国内片商/星空无限传媒
-  huangjiahuaren: '/t/%E5%9B%BD%E5%86%85%E7%89%87%E5%95%86', // 国内片商
-  tianmeichuanmei: '/t/%E5%9B%BD%E5%86%85%E7%89%87%E5%95%86/%E5%A4%A9%E7%BE%8E%E4%BC%A0%E5%AA%92', // 国内片商/天美传媒
-  xingshijie: '/t/%E5%9B%BD%E5%86%85%E7%89%87%E5%95%86', // 国内片商
-  aidouchuanmei: '/t/%E5%9B%BD%E5%86%85%E7%89%87%E5%95%86/%E7%88%B1%E8%B1%86%E4%BC%A0%E5%AA%92', // 国内片商/爱豆传媒
-  tuzishengxian: '/t/%E5%9B%BD%E5%86%85%E7%89%87%E5%95%86', // 国内片商
-  oumeigaoqing: '/t/OnlyFans', // OnlyFans
-  dongmanjuqing: '/t/AV%E5%A4%A7%E5%85%A8', // AV大全
-  rihanwuma: '/t/AV%E5%A4%A7%E5%85%A8/%E6%97%A5%E6%9C%AC%E6%97%A0%E7%A0%81', // AV大全/日本无码
-  rihanyouma: '/t/AV%E5%A4%A7%E5%85%A8/%E6%97%A5%E6%9C%AC%E6%9C%89%E7%A0%81', // AV大全/日本有码
-  xingbashipin: '/t/%E6%8E%A2%E8%8A%B1/%E6%9D%8F%E5%90%A7%E5%A4%A7%E7%A5%9E', // 探花/杏吧大神
+  mitaoyingxiang: '/t/%E5%9B%BD%E4%BA%A7AV/%E8%9C%9C%E6%A1%83%E5%BD%B1%E5%83%8F', // 国产AV/蜜桃影像
+  guodongchuanmei: '/t/%E5%9B%BD%E4%BA%A7AV/%E6%9E%9C%E5%86%BB%E4%BC%A0%E5%AA%92', // 国产AV/果冻传媒
+  xingkongwuxian: '/t/%E5%9B%BD%E4%BA%A7AV/%E6%98%9F%E7%A9%BA%E6%97%A0%E9%99%90%E4%BC%A0%E5%AA%92', // 国产AV/星空无限传媒
+  huangjiahuaren: '/t/%E5%9B%BD%E4%BA%A7AV/%E7%9A%87%E5%AE%B6%E5%8D%8E%E4%BA%BA', // 国产AV/皇家华人
+  tianmeichuanmei: '/t/%E5%9B%BD%E4%BA%A7AV/%E5%A4%A9%E7%BE%8E%E4%BC%A0%E5%AA%92', // 国产AV/天美传媒
+  xingshijie: '/t/%E5%9B%BD%E4%BA%A7AV/%E6%80%A7%E8%A7%86%E7%95%8C', // 国产AV/性视界
+  aidouchuanmei: '/t/%E5%9B%BD%E4%BA%A7AV/%E7%88%B1%E8%B1%86%E4%BC%A0%E5%AA%92', // 国产AV/爱豆传媒
+  tuzishengxian: '/t/%E5%9B%BD%E4%BA%A7AV/%E5%85%94%E5%AD%90%E5%85%88%E7%94%9F', // 国产AV/兔子先生
+  oumeigaoqing: '/t/%E6%AC%A7%E7%BE%8E', // 欧美
+  dongmanjuqing: '/t/%E5%8A%A8%E6%BC%AB', // 动漫
+  xingbashipin: '/t/%E6%8E%A2%E8%8A%B1/%E6%9D%8F%E5%90%A7', // 探花/杏吧
 }
 
 async function getCards(ext) {
