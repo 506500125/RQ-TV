@@ -1,0 +1,14 @@
+{
+  "name": "yingcang-app-js-runtime",
+  "version": "0.1.0",
+  "private": true,
+  "description": "XPTV JS 源运行时：cheerio 打包 + JSC 垫片（iOS/tvOS SwiftUI + JavaScriptCore）",
+  "scripts": {
+    "build:cheerio": "node tools/build-cheerio.js",
+    "verify": "node tools/verify-jsc-sim.js"
+  },
+  "devDependencies": {
+    "cheerio": "1.2.0",
+    "esbuild": "^0.25.0"
+  }
+}
